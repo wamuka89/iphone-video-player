@@ -3,6 +3,8 @@ import { errorMessage, loadVideo, savePosition } from './storage.js';
 const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
 const METHODS = ['video', 'audio', 'audio-only'];
 const SILENT_AUDIO_URL = new URL('./silent.mp3', import.meta.url).href;
+const AUDIO_SYNC_INTERVAL_MS = 3000;
+const AUDIO_SWITCH_TOLERANCE_SECONDS = 0.5;
 
 export class Player {
   constructor({ video, audio, log, status, show, speed, showAudioMode, showPlayback }) {
@@ -11,6 +13,8 @@ export class Player {
     this.rate = 1;
     this.method = 'video';
     this.audioUnlock = null;
+    this.lastAudioSync = -Infinity;
+    this.visibilityPlayback = null;
     this.pendingSeek = new Map();
     this.session = navigator.mediaSession;
 
@@ -20,6 +24,7 @@ export class Player {
       if ('webkitPreservesPitch' in media) media.webkitPreservesPitch = true;
       media.addEventListener('loadedmetadata', () => {
         if (this.pendingSeek.has(media)) this.seek(media, this.pendingSeek.get(media));
+        if (media === audio) this.syncAudio();
         if (media === this.active) this.updatePosition();
       });
       media.addEventListener('play', (event) => {
@@ -27,16 +32,25 @@ export class Player {
         this.log(`${label} play`);
         if (this.active !== media || media.paused) return;
         if (media === video && event.isTrusted && navigator.userActivation?.isActive !== false) this.unlockAudio();
+        if (media === video) this.syncAudio();
         this.wantsPlayback = true;
         this.status('');
         if (this.session) this.session.playbackState = 'playing';
         this.updatePlaybackControls();
         this.updatePosition();
       });
+      media.addEventListener('playing', () => {
+        const transition = this.visibilityPlayback;
+        if (transition?.target !== media || this.active !== media || media.paused) return;
+        this.visibilityPlayback = null;
+        const visibility = media === audio ? 'hidden' : 'visible';
+        this.log(`${visibility} → ${label} playing: ${Math.round(performance.now() - transition.startedAt)} ms`);
+      });
       media.addEventListener('pause', () => {
         if (!this.url) return;
         this.log(`${label} pause`);
         if (this.active !== media || !media.paused) return;
+        this.visibilityPlayback = null;
         if (!document.hidden) this.wantsPlayback = false;
         if (this.session) this.session.playbackState = 'paused';
         this.updatePlaybackControls();
@@ -45,6 +59,7 @@ export class Player {
       });
       media.addEventListener('ended', () => {
         if (this.active !== media || !this.url) return;
+        this.visibilityPlayback = null;
         this.wantsPlayback = false;
         this.log(`${label} ended`);
         if (this.session) this.session.playbackState = 'paused';
@@ -55,29 +70,36 @@ export class Player {
       media.addEventListener('timeupdate', () => {
         if (this.active !== media || !this.url) return;
         const now = performance.now();
+        if (media === video && !audio.seeking && now - this.lastAudioSync >= AUDIO_SYNC_INTERVAL_MS) this.syncAudio();
         if (now - this.lastSaved >= 5000) this.persist();
         if (now - this.lastPositionUpdate >= 1000) this.updatePosition();
       });
       media.addEventListener('seeked', () => {
         if (this.active !== media || !this.url) return;
+        if (media === video) this.syncAudio();
         this.persist();
         this.updatePosition();
       });
       media.addEventListener('ratechange', () => {
+        if (media === video) this.syncAudio();
         if (this.active === media) this.updatePosition();
       });
       media.addEventListener('error', () => {
         if (!media.error || !this.url) return;
         const detail = `${label} エラー（${media.error.code}）${media.error.message ? ` ${media.error.message}` : ''}`;
         this.log(detail);
-        if (this.active === media) this.status(`${label === 'video' ? '動画' : '音声'}を再生できませんでした。`, true);
+        if (this.active === media) {
+          this.visibilityPlayback = null;
+          this.status(`${label === 'video' ? '動画' : '音声'}を再生できませんでした。`, true);
+        }
       });
     }
 
     document.addEventListener('visibilitychange', () => {
+      const startedAt = performance.now();
       this.log(`visibility: ${document.visibilityState}`);
       this.persist();
-      this.syncVisibility();
+      this.syncVisibility(startedAt);
     });
     window.addEventListener('pagehide', () => this.persist());
   }
@@ -118,6 +140,7 @@ export class Player {
     this.request = null;
     this.id = null;
     this.wantsPlayback = false;
+    this.visibilityPlayback = null;
     if (this.url) {
       const url = this.url;
       this.url = null;
@@ -163,10 +186,23 @@ export class Player {
   }
 
   prepareAudio() {
-    if (this.url && this.method !== 'video' && this.audio.src !== this.url) {
-      this.audio.src = this.url;
-      this.audio.playbackRate = this.rate;
-    }
+    const { audio } = this;
+    if (!this.url || this.method === 'video' || audio.src === this.url) return;
+    this.pendingSeek.delete(audio);
+    audio.preload = 'auto';
+    audio.src = this.url;
+    audio.load();
+    audio.playbackRate = this.rate;
+    this.lastAudioSync = -Infinity;
+  }
+
+  syncAudio() {
+    const { audio, video } = this;
+    if (this.method !== 'audio' || document.hidden || this.active !== video || !this.url ||
+        video.paused || video.ended || video.seeking || !audio.paused || audio.src !== this.url ||
+        audio.readyState === 0) return;
+    this.lastAudioSync = performance.now();
+    if (audio.currentTime !== video.currentTime) this.seek(audio, video.currentTime);
   }
 
   unlockAudio() {
@@ -233,26 +269,33 @@ export class Player {
     try { media.currentTime = target; } catch (error) { this.log(`シークエラー：${error.message}`); }
   }
 
-  syncVisibility() {
-    if (this.method === 'audio') this.switchMedia(document.hidden ? this.audio : this.video);
+  syncVisibility(startedAt) {
+    if (this.method === 'audio') this.switchMedia(document.hidden ? this.audio : this.video, false, startedAt);
   }
 
-  switchMedia(target, startPlayback = false) {
+  switchMedia(target, startPlayback = false, visibilityStartedAt) {
     if (!this.url || target === this.active) return;
     this.persist();
     const from = this.active;
     const at = this.pendingSeek.get(from) ?? from.currentTime;
+    const targetAt = this.pendingSeek.get(target) ?? target.currentTime;
     const playing = startPlayback || !from.paused || this.wantsPlayback;
+    const useAudioPosition = this.method === 'audio' && target === this.audio && document.hidden &&
+      playing && !target.ended && Math.abs(targetAt - at) < AUDIO_SWITCH_TOLERANCE_SECONDS;
     this.active = target;
     this.wantsPlayback = playing;
+    this.visibilityPlayback = playing && visibilityStartedAt !== undefined
+      ? { target, startedAt: visibilityStartedAt }
+      : null;
     from.pause();
     target.playbackRate = this.rate;
-    this.seek(target, at);
-    this.log(`${from.tagName.toLowerCase()} → ${target.tagName.toLowerCase()} ${at.toFixed(1)}秒 / ${this.rate}倍`);
     this.status('');
     this.updatePlaybackControls();
+    if (!useAudioPosition && targetAt !== at) this.seek(target, at);
     if (playing) this.play(target);
     else if (this.session) this.session.playbackState = 'paused';
+    const position = useAudioPosition ? targetAt : at;
+    this.log(`${from.tagName.toLowerCase()} → ${target.tagName.toLowerCase()} ${position.toFixed(1)}秒 / ${this.rate}倍`);
     this.updatePosition();
   }
 
@@ -260,11 +303,13 @@ export class Player {
     const url = this.url;
     const background = this.method === 'audio' && media === this.audio && document.hidden;
     const unlock = this.audioUnlock;
+    const transition = this.visibilityPlayback;
     media.play().catch((error) => {
       if (background) {
         if (error.name === 'NotAllowedError' && this.audioUnlock === unlock) this.audioUnlock = null;
         this.log(`方式2 バックグラウンド audio play エラー：${error.name} ${error.message}`);
       }
+      if (transition?.target === media && this.visibilityPlayback === transition) this.visibilityPlayback = null;
       if (this.url !== url || this.active !== media || error.name === 'AbortError') return;
       if (!background) this.log(`${media.tagName.toLowerCase()} play エラー：${error.name} ${error.message}`);
       this.status(document.hidden ? 'バックグラウンドでの再生を開始できませんでした。' : '再生ボタンを押して再開してください。', true);
