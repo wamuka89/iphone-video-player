@@ -1,4 +1,5 @@
 import { errorMessage, loadVideo, savePosition } from './storage.js';
+import { playableTime, timeline } from './cuts.js';
 
 const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
 const METHODS = ['video', 'audio', 'audio-only'];
@@ -7,8 +8,8 @@ const AUDIO_SYNC_INTERVAL_MS = 3000;
 const AUDIO_SWITCH_TOLERANCE_SECONDS = 0.5;
 
 export class Player {
-  constructor({ video, audio, log, status, show, speed, showAudioMode, showPlayback }) {
-    Object.assign(this, { video, audio, log, status, show, speed, showAudioMode, showPlayback });
+  constructor({ video, audio, log, status, show, speed, showAudioMode, showPlayback, onTime }) {
+    Object.assign(this, { video, audio, log, status, show, speed, showAudioMode, showPlayback, onTime });
     this.active = video;
     this.rate = 1;
     this.method = 'video';
@@ -25,13 +26,19 @@ export class Player {
       media.addEventListener('loadedmetadata', () => {
         if (this.pendingSeek.has(media)) this.seek(media, this.pendingSeek.get(media));
         if (media === audio) this.syncAudio();
-        if (media === this.active) this.updatePosition();
+        if (media === this.active) {
+          this.updateCutTimeline();
+          this.onTime();
+          this.updatePosition();
+        }
       });
       media.addEventListener('play', (event) => {
         if (!this.url) return;
         this.log(`${label} play`);
         if (this.active !== media || media.paused) return;
         if (media === video && event.isTrusted && navigator.userActivation?.isActive !== false) this.unlockAudio();
+        this.applyCut(true);
+        this.runCutFrame();
         if (media === video) this.syncAudio();
         this.wantsPlayback = true;
         this.status('');
@@ -69,6 +76,8 @@ export class Player {
       });
       media.addEventListener('timeupdate', () => {
         if (this.active !== media || !this.url) return;
+        this.applyCut();
+        if (this.editing) this.onTime();
         const now = performance.now();
         if (media === video && !audio.seeking && now - this.lastAudioSync >= AUDIO_SYNC_INTERVAL_MS) this.syncAudio();
         if (now - this.lastSaved >= 5000) this.persist();
@@ -76,6 +85,9 @@ export class Player {
       });
       media.addEventListener('seeked', () => {
         if (this.active !== media || !this.url) return;
+        if (this.cutEnded && media.currentTime < this.cutTimeline?.segments.at(-1)[1]) this.cutEnded = false;
+        if (!media.paused) this.applyCut();
+        if (this.editing) this.onTime();
         if (media === video) this.syncAudio();
         this.persist();
         this.updatePosition();
@@ -100,6 +112,7 @@ export class Player {
       this.log(`visibility: ${document.visibilityState}`);
       this.persist();
       this.syncVisibility(startedAt);
+      this.runCutFrame();
     });
     window.addEventListener('pagehide', () => this.persist());
   }
@@ -115,6 +128,7 @@ export class Player {
       const { video, blob } = await loadVideo(id);
       if (this.request !== request) return;
       this.show(video.name);
+      this.cut = video.cut;
       this.url = URL.createObjectURL(blob);
       this.video.src = this.url;
       this.lastSaved = performance.now();
@@ -141,6 +155,11 @@ export class Player {
     this.id = null;
     this.wantsPlayback = false;
     this.visibilityPlayback = null;
+    this.editing = false;
+    this.cutEnded = false;
+    this.cut = this.cutTimeline = this.cutJump = null;
+    cancelAnimationFrame(this.cutFrame);
+    this.cutFrame = null;
     if (this.url) {
       const url = this.url;
       this.url = null;
@@ -269,6 +288,71 @@ export class Player {
     try { media.currentTime = target; } catch (error) { this.log(`シークエラー：${error.message}`); }
   }
 
+  get duration() {
+    return Number.isFinite(this.video.duration) ? this.video.duration : this.active.duration;
+  }
+
+  get position() {
+    return this.pendingSeek.get(this.active) ?? this.active.currentTime;
+  }
+
+  setCutEditing(editing) {
+    this.editing = editing;
+    this.cutEnded = false;
+    this.cutJump = null;
+    if (editing) {
+      this.wantsPlayback = false;
+      this.active.pause();
+    } else {
+      this.applyCut();
+      this.runCutFrame();
+    }
+  }
+
+  updateCutTimeline(cut = this.cut) {
+    this.cut = cut;
+    this.cutTimeline = cut && Number.isFinite(this.duration) && this.duration > 0 ? timeline(cut, this.duration) : null;
+    if (!this.cutTimeline?.segments.length) this.cutTimeline = null;
+  }
+
+  applyCut(starting = false) {
+    const { active: media, cutTimeline: cut } = this;
+    if (!cut || this.editing || media.readyState === 0 || (media.seeking && !starting)) return;
+    const at = this.position;
+    const target = playableTime(cut, at);
+    if (target !== null) {
+      if (target === at) {
+        this.cutJump = null;
+        return;
+      }
+      const same = this.cutJump?.media === media && this.cutJump.target === target;
+      const now = performance.now();
+      if (same && now - this.cutJump.at < 300 && target - at < 0.35) return;
+      this.cutJump = { media, target, at: now };
+      this.seek(media, target);
+      return;
+    }
+    if (starting) {
+      this.cutEnded = false;
+      this.seek(media, cut.segments[0][0]);
+    } else if (!media.paused) {
+      this.cutEnded = true;
+      this.wantsPlayback = false;
+      media.pause();
+      this.seek(media, cut.segments.at(-1)[1]);
+    }
+  }
+
+  runCutFrame() {
+    if (this.cutFrame || document.hidden || this.active.paused || !this.cutTimeline || this.editing) return;
+    this.cutFrame = requestAnimationFrame(() => {
+      this.cutFrame = null;
+      if (this.active.paused) return;
+      this.applyCut();
+      this.runCutFrame();
+    });
+  }
+
   syncVisibility(startedAt) {
     if (this.method === 'audio') this.switchMedia(document.hidden ? this.audio : this.video, false, startedAt);
   }
@@ -300,6 +384,7 @@ export class Player {
   }
 
   play(media) {
+    this.applyCut(true);
     const url = this.url;
     const background = this.method === 'audio' && media === this.audio && document.hidden;
     const unlock = this.audioUnlock;
@@ -320,7 +405,7 @@ export class Player {
 
   persist() {
     if (!this.url || this.active.readyState === 0 || this.pendingSeek.has(this.active)) return;
-    const position = this.active.ended ? 0 : this.active.currentTime;
+    const position = this.active.ended || this.cutEnded ? 0 : this.active.currentTime;
     if (!Number.isFinite(position) || position === this.lastPosition) return;
     this.lastSaved = performance.now();
     this.lastPosition = position;

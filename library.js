@@ -191,7 +191,10 @@ export class Library {
       const body = document.createElement('div');
       body.className = 'row';
       const percent = Math.floor(video.savedBytes / video.size * 100);
-      body.append(titleAndDetail(`${video.name}（${percent}%）`, 'パソコンから同じファイルを送ると続きから再開'));
+      const resume = video.transferId
+        ? '動画ステーションで同じ取得項目を再送すると続きから再開'
+        : '同じファイルを送るか追加すると続きから再開';
+      body.append(titleAndDetail(`${video.name}（${percent}%）`, resume));
       const remove = button('削除', () => this.mutate('interrupted-status', async () => {
         const choice = await ask({ title: `「${video.name}」の途中データを削除しますか？`,
           choices: [['delete', '削除'], cancel], signal: this.routeChange.signal });

@@ -187,6 +187,24 @@ progress { display: block; width: 100%; height: 9px; margin-bottom: 5px; accent-
 .segments button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent); font-weight: 700; }
 .play-navigation { display: flex; justify-content: space-between; margin-top: 12px; }
 
+.panel { padding: 12px; }
+.field { display: block; margin: 10px 0 5px; color: var(--muted); font-size: .85rem; }
+#station-connection { font-size: .9rem; }
+#station-code { width: 8rem; letter-spacing: .16em; font-variant-numeric: tabular-nums; }
+.search-input { gap: 6px; }
+.search-input input { flex: 1 1 10rem; min-width: 0; }
+.station-list { margin-top: 14px; }
+.station-list .toolbar { justify-content: space-between; }
+.station-list .toolbar h2 { margin-bottom: 0; }
+.station-row { justify-content: space-between; gap: 4px; }
+.station-row > :first-child { flex: 1; min-width: 0; }
+.station-row > button { flex: none; }
+#cut-open, #cut-editor { margin-top: 12px; }
+#cut-position { display: block; width: 100%; margin: 0 0 6px; min-height: 44px; }
+#cut-edges, #cut-time { font-variant-numeric: tabular-nums; }
+#cut-edges { font-size: .9rem; }
+#cut-ranges .row { padding-inline: 2px; }
+
 .tabs {
   position: fixed;
   inset: auto 0 0;

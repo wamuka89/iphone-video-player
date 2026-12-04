@@ -134,6 +134,7 @@ function updateVideos(ids, changes) {
 
 export const savePosition = (id, position) => updateVideos([id], { position });
 export const renameVideo = (id, name) => updateVideos([id], { name });
+export const saveCut = (id, cut) => updateVideos([id], { cut });
 
 export function moveVideos(ids, folderId) {
   return write(['videos', 'folders'], (transaction, abort) => {
@@ -230,28 +231,35 @@ export async function deleteInterrupted(id) {
   }
 }
 
-export async function beginImport({ name, size, type }, { allowDuplicate, signal } = {}) {
-  const release = await lockImport(name);
+export async function beginImport({ name, originalName = name, size, type }, { allowDuplicate, signal, transferId, folderId } = {}) {
+  const release = await lockImport(originalName);
   try {
     const db = await openDatabase();
     const transaction = db.transaction(['videos', 'parts']);
-    const { duplicate, candidates } = await read(transaction.objectStore('videos').index('originalName').getAll(name), async (matches) => {
-      const pending = matches.filter((video) => video.state === 'writing' && video.size === size);
+    const { duplicate, complete, candidates } = await read(transaction.objectStore('videos').index('originalName').getAll(originalName), async (matches) => {
+      const sameTransfer = (video) => video.transferId === transferId && video.size === size;
+      const pending = matches.filter((video) => video.state === 'writing' && sameTransfer(video));
       const candidates = await Promise.all(pending.map(async (video) => ({
         ...video, savedBytes: await committedBytes(transaction.objectStore('parts'), video),
       })));
-      return { duplicate: matches.some((entry) => entry.state === 'ready'), candidates };
+      const saved = matches.filter((entry) => entry.state === 'ready');
+      return { duplicate: !!saved.length, complete: !!transferId && saved.some(sameTransfer), candidates };
     });
     let video = candidates.sort((a, b) => b.savedBytes - a.savedBytes)[0];
     signal?.throwIfAborted();
-    if (!video && duplicate && !await allowDuplicate?.(name)) {
+    if (complete) {
+      release();
+      return { complete: true };
+    }
+    if (!video && duplicate && !await allowDuplicate?.(originalName)) {
       release();
       return null;
     }
     signal?.throwIfAborted();
     if (!video) {
-      video = { id: crypto.randomUUID(), name, originalName: name, folderId: null,
+      video = { id: crypto.randomUUID(), name, originalName, folderId: folderId || null,
         size, type, position: 0, state: 'writing', savedBytes: 0 };
+      if (transferId) video.transferId = transferId;
       await write('videos', (tx) => tx.objectStore('videos').add(video));
     }
     return importWriter(video, release);
@@ -271,7 +279,7 @@ function importWriter(video, release) {
   };
   // Commit the offset and Blob together. Check the stored state inside the write
   // transaction so a stale writer cannot recreate a deleted or completed import.
-  const commit = (apply) => write(['videos', 'parts'], (transaction, abort) => {
+  const commit = (apply, stores = ['videos', 'parts']) => write(stores, (transaction, abort) => {
     const videos = transaction.objectStore('videos');
     const request = videos.get(id);
     request.onsuccess = () => {
@@ -280,7 +288,7 @@ function importWriter(video, release) {
         abort(new Error('途中の動画が別の画面で変更されました。'));
         return;
       }
-      apply(transaction.objectStore('parts'), videos, entry);
+      apply(transaction, videos, entry);
     };
   });
   return {
@@ -290,17 +298,23 @@ function importWriter(video, release) {
         throw new Error('動画データの分割サイズが正しくありません。');
       }
       const next = loaded + blob.size;
-      await commit((parts, videos, entry) => {
-        parts.add({ id, index: loaded / PART_SIZE, blob });
+      await commit((transaction, videos, entry) => {
+        transaction.objectStore('parts').add({ id, index: loaded / PART_SIZE, blob });
         videos.put({ ...entry, savedBytes: next });
       });
       loaded = next;
     },
     async finish() {
       if (loaded !== size) throw new Error('動画データが途中で途切れました。');
-      await commit((parts, videos, entry) => {
-        videos.put({ ...entry, savedBytes: loaded, state: 'ready', addedAt: Date.now() });
-      });
+      await commit((transaction, videos, entry) => {
+        const save = (folderId) => videos.put({ ...entry, folderId, savedBytes: loaded, state: 'ready', addedAt: Date.now() });
+        if (!entry.folderId) {
+          save(null);
+          return;
+        }
+        const folder = transaction.objectStore('folders').getKey(entry.folderId);
+        folder.onsuccess = () => save(folder.result ?? null);
+      }, ['videos', 'folders']);
       close();
     },
     close,

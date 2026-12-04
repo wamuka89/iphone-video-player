@@ -63,6 +63,30 @@
       <button id="playback-toggle" class="action" type="button" disabled>再生</button>
       <button id="audio-only-toggle" class="action" type="button" hidden>音声だけで聴く</button>
       <p id="player-status" class="status" role="status" hidden></p>
+      <button id="cut-open" class="action" type="button" aria-controls="cut-editor" aria-expanded="false" disabled>カット編集</button>
+      <section id="cut-editor" class="group panel" aria-labelledby="cut-title" hidden>
+        <h2 id="cut-title">カット編集</h2>
+        <p class="note">元の動画を見ながら、再生する範囲を指定します。</p>
+        <label class="field" for="cut-position">現在位置 <output id="cut-time" for="cut-position"></output></label>
+        <input id="cut-position" type="range" min="0" step="0.1" value="0">
+        <p id="cut-edges"></p>
+        <div class="form-actions">
+          <button id="cut-start" type="button">今の位置を開始に</button>
+          <button id="cut-end" type="button">今の位置を終了に</button>
+        </div>
+        <div class="form-actions">
+          <button id="cut-range-start" type="button">飛ばす区間の始め</button>
+          <button id="cut-range-end" type="button" disabled>今の位置までを追加</button>
+        </div>
+        <p id="cut-range-point" class="note" hidden></p>
+        <ul id="cut-ranges" class="group" aria-label="飛ばす区間"></ul>
+        <p id="cut-status" class="status" role="status" hidden></p>
+        <div class="form-actions">
+          <button id="cut-save" class="action" type="button">保存</button>
+          <button id="cut-cancel" type="button">キャンセル</button>
+          <button id="cut-reset" type="button">全リセット</button>
+        </div>
+      </section>
       <fieldset class="speed-settings">
         <legend>再生速度</legend>
         <div id="speeds" class="segments">
@@ -81,8 +105,44 @@
 
     <section id="receive-view" aria-labelledby="receive-title" hidden>
       <header class="page-title"><h1 id="receive-title">受け取る</h1></header>
+      <section class="section" aria-labelledby="station-title">
+        <h2 id="station-title">パソコン（動画ステーション）</h2>
+        <div class="group panel">
+          <p id="station-connection" role="status"></p>
+          <form id="station-pair">
+            <label class="field" for="station-code">動画ステーションの6桁の登録番号</label>
+            <div class="form-actions">
+              <input id="station-code" class="text-input" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required placeholder="000000">
+              <button id="station-register" class="action" type="submit">登録</button>
+            </div>
+          </form>
+          <form id="station-search" hidden>
+            <label class="field" for="station-query">YouTubeのキーワード・動画URL・プレイリストURL</label>
+            <div class="form-actions search-input">
+              <input id="station-query" class="text-input" type="text" maxlength="2048" autocomplete="off" required>
+              <button id="station-paste" type="button">貼り付け</button>
+              <button id="station-find" class="action" type="submit">検索</button>
+            </div>
+            <label class="field" for="station-folder">取得した動画の保存先</label>
+            <select id="station-folder"><option value="">未分類</option></select>
+          </form>
+          <button id="station-forget" type="button" hidden>登録を解除</button>
+          <p id="station-status" class="status" role="status" hidden></p>
+        </div>
+        <div id="station-results-section" class="station-list" hidden>
+          <div class="toolbar">
+            <h2 id="station-results-title">検索結果</h2>
+            <button id="station-add-all" type="button" hidden>すべて取得</button>
+          </div>
+          <ul id="station-results" class="group" aria-labelledby="station-results-title"></ul>
+        </div>
+        <div id="station-queue-section" class="station-list" hidden>
+          <h2 id="station-queue-title">取得・受信状況</h2>
+          <ul id="station-jobs" class="group" aria-labelledby="station-queue-title"></ul>
+        </div>
+      </section>
       <section class="section" aria-labelledby="receive-pc-title">
-        <h2 id="receive-pc-title">パソコンから受け取る</h2>
+        <h2 id="receive-pc-title">一時接続で受け取る</h2>
         <form id="receive-form" class="group">
           <label for="receive-code">パソコンに表示された6桁の番号</label>
           <div class="form-actions">
@@ -139,7 +199,7 @@
 
     <section id="send-view" class="sender" aria-labelledby="send-title" hidden>
       <header class="page-title"><h1 id="send-title">動画を送る</h1></header>
-      <p class="note">同じWi-Fiに接続したiPhoneの「受け取る」で、この番号を入力してください。</p>
+      <p class="note">同じWi-Fiに接続したiPhoneの「受け取る」→「一時接続で受け取る」で、この番号を入力してください。</p>
       <p id="send-code" class="code" aria-label="接続番号">------</p>
       <p id="send-status" class="status" role="status" hidden></p>
       <button id="new-code" class="action" type="button" hidden>番号を取得し直す</button>

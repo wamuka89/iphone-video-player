@@ -4,6 +4,8 @@ import { Player } from './player.js';
 import { ScreenAwake } from './wake-lock.js';
 import { Library } from './library.js';
 import { ask } from './dialog.js';
+import { setupCutEditor } from './cut-editor.js';
+import { setupStation } from './station-ui.js';
 
 const byId = (id) => document.getElementById(id);
 const path = new URL('.', import.meta.url).pathname;
@@ -79,8 +81,17 @@ const player = new Player({
     playbackToggle.disabled = !available;
     playbackToggle.textContent = available && playing ? '一時停止' : '再生';
   },
+  onTime: () => cutEditor.sync(),
 });
+const cutEditor = setupCutEditor(player, status);
 const awake = new ScreenAwake(byId('wake-video'), log);
+const awakeActivities = new Set();
+
+function keepAwake(activity, active) {
+  if (active) awakeActivities.add(activity);
+  else awakeActivities.delete(activity);
+  awake.setActive(awakeActivities.size > 0);
+}
 
 for (const eventName of ['pointerup', 'touchend', 'click']) {
   byId('play-view').addEventListener(eventName, (event) => {
@@ -137,7 +148,10 @@ const library = new Library({
     navigate(`#play/${id}`, { state: { folder } });
   },
   navigate, status, log, sizeText,
-  refreshed: updatePlaybackNavigation,
+  refreshed: () => {
+    updatePlaybackNavigation();
+    station.refreshFolders();
+  },
   saveSort: (value) => saveSetting('sort', value),
 });
 
@@ -188,6 +202,12 @@ async function allowDuplicate(name, signal) {
   })) === 'import';
 }
 
+const station = setupStation({
+  enabled: () => location.hash !== '#send', status, folders: () => library.folders,
+  allowDuplicate, libraryChanged: storageChanged, skipped: recordSkipped, log,
+  keepAwake: (active) => keepAwake('station', active),
+});
+
 function receiveControls() {
   byId('connect-button').disabled = receiverActive || importing;
   byId('receive-code').disabled = receiverActive || importing;
@@ -198,11 +218,11 @@ function receiveControls() {
 async function importFiles(files) {
   if (importing || receiverActive) return;
   if (!files.length) {
-    awake.setActive(false);
+    keepAwake('local', false);
     return;
   }
   importing = true;
-  awake.setActive(true);
+  keepAwake('local', true);
   receiveControls();
   recordSkipped(null);
   status('import-status', '');
@@ -235,7 +255,7 @@ async function importFiles(files) {
       }
     }
   } finally {
-    awake.setActive(false);
+    keepAwake('local', false);
     importing = false;
     receiveControls();
     progress('import-progress', null);
@@ -284,11 +304,11 @@ async function startReceiver(code) {
   recordSkipped(null);
   const session = new TransferSession({
     code, allowDuplicate, storageChanged, skipped: recordSkipped, log,
-    keepAwake: (active) => { if (receiver === session) awake.setActive(active); },
+    keepAwake: (active) => { if (receiver === session) keepAwake('temporary', active); },
     state: ({ message, error, active }) => {
       if (receiver !== session) return;
       receiverActive = active;
-      if (!active) awake.setActive(false);
+      if (!active) keepAwake('temporary', false);
       receiveControls();
       status('receive-status', message, error);
     },
@@ -297,7 +317,7 @@ async function startReceiver(code) {
   receiver = session;
   receiverActive = true;
   receiveControls();
-  awake.setActive(true);
+  keepAwake('temporary', true);
   await previous?.close();
   if (receiver === session) session.start();
 }
@@ -306,7 +326,7 @@ async function disconnectReceiver() {
   const session = receiver;
   receiver = null;
   byId('disconnect-button').disabled = true;
-  awake.setActive(false);
+  keepAwake('temporary', false);
   const saved = await session?.close();
   receiverActive = false;
   receiveControls();
@@ -328,7 +348,7 @@ byId('disconnect-button').addEventListener('click', () => void disconnectReceive
 
 const importInput = byId('import-files');
 byId('import-button').addEventListener('click', () => {
-  awake.setActive(true);
+  keepAwake('local', true);
   importInput.click();
 });
 importInput.addEventListener('change', () => {
@@ -337,7 +357,7 @@ importInput.addEventListener('change', () => {
   void importFiles(files);
 });
 importInput.addEventListener('cancel', () => {
-  if (!importing && !receiverActive) awake.setActive(false);
+  if (!importing) keepAwake('local', false);
 });
 
 const sendInput = byId('send-files');
@@ -390,6 +410,7 @@ function syncRoute() {
   });
   window.scrollTo(0, 0);
   library.setRoute(view === 'folder' ? id : '');
+  cutEditor.close();
 
   if (view === 'play') {
     void player.open(id, library.videos.find((video) => video.id === id)?.name ?? '動画');
@@ -397,8 +418,10 @@ function syncRoute() {
   } else {
     player.close();
   }
+  cutEditor.sync();
 
   if (view === 'send') {
+    station.stop();
     if (receiverActive) void disconnectReceiver();
     if (!sender) startSender();
     return;
@@ -408,6 +431,7 @@ function syncRoute() {
     sender = null;
   }
   if (view === 'settings') void updateStorage();
+  station.ensure();
   void library.refresh();
 }
 
@@ -417,10 +441,14 @@ window.addEventListener('pagehide', (event) => {
   if (event.persisted) return;
   sender?.close();
   receiver?.close();
+  station.stop();
   awake.setActive(false);
 });
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && location.hash !== '#send') storageChanged();
+  if (event.persisted && location.hash !== '#send') {
+    station.ensure();
+    storageChanged();
+  }
 });
 log(`visibility: ${document.visibilityState}`);
 syncRoute();

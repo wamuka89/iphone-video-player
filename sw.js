@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const cachePrefix = `ivp:${scope}:`;
-const cacheName = `${cachePrefix}v7`;
+const cacheName = `${cachePrefix}v8`;
 const indexUrl = new URL('./index.html', scope).href;
 const mediaTypes = new Map([
   [new URL('./silent.mp3', scope).href, 'audio/mpeg'],
@@ -9,6 +9,7 @@ const mediaTypes = new Map([
 const assets = new Set([
   './index.html', './style.css', './app.js', './storage.js', './transfer.js', './player.js',
   './dialog.js', './library.js', './wake-lock.js',
+  './cuts.js', './cut-editor.js', './wire.js', './station-client.js', './station-ui.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './vendor/peerjs.min.js', './vendor/peerjs.LICENSE',
 ].map((path) => new URL(path, scope).href).concat([...mediaTypes.keys()]));

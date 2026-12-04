@@ -1,0 +1,26 @@
+.station-page {
+  color-scheme: light;
+  --background: #f2f2f7;
+  --surface: #fff;
+  --text: #1c1c1e;
+  --muted: #5f5f67;
+  --line: #d7d7dc;
+}
+.station .shell { width: min(100%, 54rem); }
+.station-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.station .section { min-width: 0; }
+.station .drop-zone { margin: 0; }
+.station .connection { margin-bottom: 6px; color: var(--muted); font-size: .9rem; }
+.station .connection[data-connected="true"] { color: var(--text); }
+.station #notice:empty { display: none; }
+.station #notice { margin: 0 0 12px; white-space: pre-line; }
+.pairing-card, .padded { padding: 12px; }
+.pairing-card .code { margin-block: 8px; background: var(--background); }
+.station .field input, .station .field select { display: block; margin-top: 4px; }
+.station #outdir { width: 100%; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.station .check { display: flex; align-items: center; gap: 6px; }
+.station form > button { margin-top: 10px; }
+.station .error { margin-top: 4px; white-space: pre-line; }
+@media (max-width: 640px) {
+  .station-grid { display: block; }
+}

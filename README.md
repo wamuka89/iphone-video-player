@@ -2,21 +2,43 @@
 
 同じWi-Fiに接続したパソコンからiPhoneへ動画を送り、ホーム画面のアプリに保存して再生します。動画はフォルダに整理でき、途中で切れた転送は同じファイルを送って再開できます。一度オンラインで起動すると、機内モードでも保存済みの動画を再生できます。
 
+## 動画ステーションを起動する
+
+1. WindowsにNode.js 22以降とChromeを用意し、`node` がPATHから実行できることを確認します。
+2. `pc/bin/` に `yt-dlp.exe`、`ffmpeg.exe`、`ffprobe.exe` を置きます。この3本と `pc/data/` はGit管理外です。リポジトリを取得し直した場合は、音楽ステーションの `pc/bin/` などからコピーします。
+3. `pc/動画ステーション起動.bat` を開きます。Nodeサーバーと専用Chromeプロファイルのステーション画面が起動します。手動起動は `node pc/server.js` を実行し、Chromeで `http://localhost:8791/` を開きます。
+4. Windowsログイン時に起動するには `pc/スタートアップに登録.bat` を開きます。解除には `pc/スタートアップ解除.bat` を使います。
+
+YouTubeの画質上限は360p／480p／720p／1080pから選べます。既定は720pです。動画はH.264映像とAAC音声のMP4で届きます。既定ではパソコンの `%USERPROFILE%\Videos\iPhone動画\` にもコピーを保存します。保存先とコピーの有無はステーションで変更できます。yt-dlpは起動時に更新を確認します。取得が失敗したら、ステーションの「yt-dlp → 更新」を試してから「再試行」を押してください。
+
+## iPhoneを登録して動画を受け取る
+
+1. WindowsとiPhoneを同じWi-Fiにつなぎます。ステーションで「新しいiPhoneを登録」を押します。
+2. ホーム画面の動画プレイヤーを開き、「受け取る」→「パソコン（動画ステーション）」に6桁の登録番号を5分以内に入力します。ステーションでリクエストを確認し、「許可」を押します。
+3. 「パソコンに接続中」と出たら、キーワード、動画URL、プレイリストURLのいずれかを入れて検索します。結果から取得する動画を選びます。保存先は既定で「未分類」です。作成済みのフォルダを選んでから依頼することもできます。
+4. 2回目からは自動で接続します。iPhoneの切断中も依頼済みの取得はパソコン側で続き、未送信分は再接続すると自動で届きます。ステーションでも、送信先を選んで動画をドラッグ＆ドロップできます。従来の `#send` は「一時接続で受け取る」から使えます。
+
+再生画面の「カット編集」では、時間軸を動かして開始・終了位置と途中で飛ばす区間を設定できます。元のファイルはそのまま保存されます。「全リセット」で全区間の再生に戻せます。
+
 ## ローカルで動かす
 
 1. このフォルダをPowerShellで開き、`npx.cmd --yes http-server@14.1.1 . -a 127.0.0.1 -p 8000 -c-1` を実行します。Pythonがある場合は `python -m http.server 8000 --bind 127.0.0.1` でも起動できます。
-2. Chromeで `http://localhost:8000/` を開き、「受け取る」へ進みます。別のタブで `http://localhost:8000/index.html#send` を直接開き、受信側で6桁の番号を入力します。
-3. 全JavaScriptの構文チェックは `Get-ChildItem -Recurse -File -Filter *.js | ForEach-Object { node --check $_.FullName }` で実行できます。
+2. Chromeで `http://localhost:8000/#receive` と、別タブで `http://localhost:8791/` を開きます。登録、取得、再生、カット、重複確認、ドラッグ＆ドロップを試します。一時接続は別タブで `http://localhost:8000/index.html#send` を直接開いて試せます。
+3. 構文チェックは `Get-ChildItem -File -Filter *.js | ForEach-Object { node --check $_.FullName }` と `node --check pc/server.js`、`node --check pc/media.js`、`node --check pc/public/station.js` で実行できます。
 
 ## 公開とテスト版からの更新
 
-このフォルダのアプリ一式を、GitHub PagesなどのHTTPS静的ホスティングに同じディレクトリ構成で公開します。GitHub Pagesでは **Settings → Pages → Deploy from a branch** で公開元のブランチとディレクトリを設定します。iPhoneでの実機確認には公開済みのHTTPS URLを使います。 [GitHub Pagesの公開元設定](https://docs.github.com/ja/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+GitHub Pagesでは **Settings → Pages → Deploy from a branch** で公開元のブランチと **/ (root)** を指定します。iPhoneでの実機確認には公開済みのHTTPS URLを使います。 [GitHub Pagesの公開元設定](https://docs.github.com/ja/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
-テスト版の動画を引き継ぐには、従来と同じオリジンとパスに公開し、既存のホーム画面アイコンからオンラインで開き直します。新しいタブバーが出るまで、旧版の画面を閉じてもう一度起動します。保存済み動画は「未分類」に表示されます。パソコン側も送信画面を開き直してください。アプリファイルを変更したときは `sw.js` のキャッシュ名を更新します（現在は `v5`）。
+保存済み動画を引き継ぐには、従来と同じオリジンとパスに公開し、既存のホーム画面アイコンからオンラインで開き直します。「受け取る」に動画ステーションの欄が出るまで、旧版の画面を閉じてもう一度起動します。アプリファイルを変更したときは `sw.js` のキャッシュ名を更新します（現在は `v8`）。
 
 転送には両端末のインターネット接続と、同じWi-Fi上での端末間通信が必要です。PeerJS Cloudが接続を取り持ち、動画は端末間で直接転送されます。端末間通信が遮断されたWi-Fiでは「ファイルから追加」を利用できます。 [PeerJS FAQ](https://peerjs.com/client/faq)
 
 ## iPhone実機テスト
+
+- [ ] **動画ステーション**　6桁で登録して許可し、キーワード・動画URL・プレイリストURLから取得する。MP4を再生し、「未分類」と選択したフォルダへの保存、既定のPCコピー、ドラッグ＆ドロップ、自動スキップを確認する。
+- [ ] **ステーションの再接続と消灯防止**　画面の自動ロックを短くして大きな動画を受信する。受信中の消灯防止と終了後の自動ロックを確認する。4 MiB以上受信してから切断し、PCで取得が続くことと、アプリを開き直したときに確定済み位置から自動再開することを確認する。
+- [ ] **カットと画面ロック**　開始・終了と途中の区間を複数保存する。画面表示中と、画面ロックまたは別アプリへの切り替えで音声要素に移った後の両方で、同じ区間が飛ばされて終了位置で止まることを確認する。機内モードで開き直し、設定が残ることも確認する。
 
 - [ ] **旧版からの更新**　テスト版を使っていた場合は既存のアイコンで開き、保存済み動画が「未分類」に表示されて再生できることと、再生位置が戻ることを確認する。初めて使う場合は、iOS 17以降のSafariでHTTPS URLを開き、「ホーム画面に追加」から起動する。以降はホーム画面のアイコンを使う。
 - [ ] **基本の転送**　WindowsのChromeで `index.html#send` を直接開き、iPhoneの「受け取る」で6桁の番号を入れる。動画を複数送り、ファイル選択とドラッグ＆ドロップの両方、両側の進捗、ライブラリの名前・サイズ・追加日を確認する。「ファイルから追加」でも複数保存する。
@@ -36,7 +58,10 @@
 | `app.js`、`library.js`、`dialog.js` | 画面遷移、取り込み、フォルダ操作、確認画面 |
 | `storage.js` | 旧DBからの移行、IndexedDB、分割保存、再生位置 |
 | `transfer.js` | PeerJS／WebRTCによる送受信、流量制御、再開、重複スキップ |
+| `station-ui.js`、`station-client.js`、`wire.js` | 動画ステーションへの登録・再接続、検索、取得キュー、保存確認付き転送 |
+| `pc/server.js`、`pc/media.js`、`pc/public/`、`pc/*.bat` | Windowsの動画ステーション、YouTube取得・変換、ファイル送信、起動と自動起動 |
 | `player.js` | 倍速、再生位置、バックグラウンド再生、Media Session |
+| `cut-editor.js`、`cuts.js` | カット編集の画面と再生範囲の計算 |
 | `wake-lock.js`、`wake-lock.mp4` | 消灯防止と、予備用の小さなループ動画 |
 | `sw.js`、`manifest.webmanifest`、`icons/` | オフラインキャッシュ、ホーム画面への追加 |
 | `vendor/` | 同梱の `peerjs@1.5.5` ブラウザー用ビルドとライセンス |
