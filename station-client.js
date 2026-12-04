@@ -2,12 +2,30 @@ import { Wire, createPeer, connect, peerError, PART_SIZE, CHUNK_SIZE, CONNECTION
 import { beginImport, errorMessage } from './storage.js';
 
 const OFFLINE = 'パソコンが見つかりません（ステーションが起動しているか確認）';
-const STATION_KEY = 'ivp:video-station:' + new URL('.', import.meta.url).pathname;
+const scope = new URL('.', import.meta.url).pathname;
+const STATION_KEY = 'ivp:iphone-station:' + scope;
+const MIGRATION_KEY = 'ivp:station-registration-required:' + scope;
+const ID_PATTERN = /^ivm-station-[A-Za-z0-9]{22}$/;
 
 function registration() {
-  try { const value = JSON.parse(localStorage.getItem(STATION_KEY));
-    return /^ivp-video-station-[A-Za-z0-9]{22}$/.test(value?.id) && /^[A-Za-z0-9_-]{43}$/.test(value?.token) ? value : null; }
-  catch { return null; }
+  try {
+    const value = JSON.parse(localStorage.getItem(STATION_KEY));
+    return ID_PATTERN.test(value?.id) && /^[A-Za-z0-9_-]{43}$/.test(value?.token) ? value : null;
+  } catch { return null; }
+}
+
+function migrateRegistration(registered) {
+  const oldKey = 'ivp:video-station:' + scope;
+  try {
+    if (localStorage.getItem(oldKey) !== null) {
+      if (!registered) localStorage.setItem(MIGRATION_KEY, '1');
+      localStorage.removeItem(oldKey);
+    }
+    if (registered) localStorage.removeItem(MIGRATION_KEY);
+    return !registered && localStorage.getItem(MIGRATION_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 class Receiver {
@@ -134,21 +152,23 @@ class Receiver {
 }
 
 export class StationClient {
-  constructor(callbacks) {
+  constructor(callbacks, folderReceiver) {
     Object.assign(this, callbacks);
     this.registration = registration();
+    this.needsRegistration = migrateRegistration(this.registration);
     this.pending = new Map();
     this.receiver = new Receiver(this);
+    this.folderReceiver = folderReceiver;
     this.retryDelay = 2000;
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.ensure(true); });
     window.addEventListener('online', () => this.ensure(true));
     window.addEventListener('offline', () => this.stop(OFFLINE));
-    this.publish();
   }
 
   publish(message = this.message) {
     this.message = message;
-    this.state({ registered: !!this.registration, connected: this.ready, pairing: this.pairing, message: message || '' });
+    this.state({ registered: !!this.registration, connected: this.ready, pairing: this.pairing, needsRegistration: this.needsRegistration,
+      message: message || '' });
   }
 
   ensure(force = false) {
@@ -165,7 +185,7 @@ export class StationClient {
     if (!/^\d{6}$/.test(code)) return;
     this.stop();
     this.deviceName = name || 'iPhone';
-    this.open('ivp-video-pair-' + code, true);
+    this.open('ivp-folder-pair-' + code, true);
   }
 
   forget() {
@@ -193,7 +213,18 @@ export class StationClient {
           onOpen: (wire) => wire.send(pairing ? { kind: 'pair', name: this.deviceName } :
             { kind: 'auth', token: this.registration.token }),
           onMessage: (message, wire) => this.receive(message, wire),
-          onBinary: (data) => { if (!this.ready) throw new Error('認証が完了していません。'); this.receiver.append(data, this.wire); },
+          onBinary: (data) => {
+            if (!this.ready) throw new Error('認証が完了していません。');
+            this.lastPacket = Date.now();
+            if (this.folderTransfer) this.folderReceiver.append(data);
+            else this.receiver.append(data, this.wire);
+          },
+          onRaw: (data) => {
+            if (!this.ready) throw new Error('認証が完了していません。');
+            this.lastPacket = Date.now();
+            this.folderTransfer = true;
+            this.folderReceiver.append(data);
+          },
           onClose: (error) => { if (this.peer === peer) this.stop(pairing ? '番号の有効期限を確認して入力し直してください。' : OFFLINE, !pairing, error); },
         });
       } catch (error) { this.stop(peerError(error), !pairing); }
@@ -218,6 +249,7 @@ export class StationClient {
     const wire = this.wire;
     this.peer = this.wire = null;
     this.ready = false;
+    this.folderTransfer = false;
     this.pairing = false;
     this.provisional = null;
     wire?.close();
@@ -227,7 +259,7 @@ export class StationClient {
       request.reject(error || new Error(message || 'パソコンとの接続を閉じました。'));
     }
     this.pending.clear();
-    this.cleanup = this.receiver.close();
+    this.cleanup = Promise.all([this.receiver.close(), this.folderReceiver.close()]);
     this.publish(message);
     if (error) this.log(error.message);
     if (retry && this.registration && navigator.onLine) {
@@ -249,10 +281,10 @@ export class StationClient {
       return;
     }
     if (this.pairing && message.kind === 'paired') {
-      if (!/^ivp-video-station-[A-Za-z0-9]{22}$/.test(message.id) || !/^[A-Za-z0-9_-]{43}$/.test(message.token)) {
+      if (!ID_PATTERN.test(message.id) || !/^[A-Za-z0-9_-]{43}$/.test(message.token)) {
         throw new Error('登録情報を確認できませんでした。');
       }
-      this.provisional = { id: message.id, token: message.token, name: String(message.name || '動画ステーション').slice(0, 80) };
+      this.provisional = { id: message.id, token: message.token, name: String(message.name || 'iPhoneステーション').slice(0, 80) };
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.stop('パソコンの登録確認を受け取れませんでした。'), CONNECTION_TIMEOUT);
       await wire.send({ kind: 'pair-saved' });
@@ -261,6 +293,8 @@ export class StationClient {
     if (this.pairing && message.kind === 'pair-committed' && this.provisional) {
       localStorage.setItem(STATION_KEY, JSON.stringify(this.provisional));
       this.registration = this.provisional;
+      this.needsRegistration = false;
+      localStorage.removeItem(MIGRATION_KEY);
       this.rejected = false;
       this.stop('ペアリングが完了しました。');
       this.log('パソコンを登録しました。');
@@ -277,10 +311,12 @@ export class StationClient {
       if (this.wire !== wire) return;
       clearTimeout(this.timer);
       this.retryDelay = 2000;
+      this.folderReceiver.attachStation(wire.connection);
       this.ready = true;
-      this.publish('パソコンに接続中');
-      this.log('動画ステーションに接続しました。');
       await wire.send({ kind: 'ready' });
+      if (this.wire !== wire) return;
+      this.publish('パソコンに接続中');
+      this.log('iPhoneステーションに接続しました。');
       this.heartbeat = setInterval(() => {
         if (Date.now() - this.lastPacket > 16_000) { this.stop(OFFLINE, true); return; }
         wire.send({ kind: 'ping' }).catch((error) => wire.close(error));
@@ -304,18 +340,19 @@ export class StationClient {
       else request.resolve(message.result);
       return;
     }
+    if (message.kind === 'file') this.folderTransfer = false;
     if (['file', 'part', 'finish', 'transfer-reset'].includes(message.kind)) this.receiver.handle(message, wire);
   }
 
-  request(action, args = {}) {
+  request(action, args = {}, { timeout = 200_000 } = {}) {
     if (!this.ready) return Promise.reject(new Error(OFFLINE));
     const id = crypto.randomUUID();
     const wire = this.wire;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeout && setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('パソコンから応答がありません。'));
-      }, 200_000);
+      }, timeout);
       this.pending.set(id, { timer, resolve, reject });
       wire.send({ kind: 'request', id, action, args }).catch((error) => wire.close(error));
     });

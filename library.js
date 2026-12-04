@@ -191,8 +191,10 @@ export class Library {
       const body = document.createElement('div');
       body.className = 'row';
       const percent = Math.floor(video.savedBytes / video.size * 100);
-      const resume = video.transferId
-        ? '動画ステーションで同じ取得項目を再送すると続きから再開'
+      const resume = video.transferId?.length === 64
+        ? 'パソコンのフォルダ一覧で同じ動画を選ぶと続きから再開'
+        : video.transferId
+        ? 'iPhoneステーションで同じ取得項目を再送すると続きから再開'
         : '同じファイルを送るか追加すると続きから再開';
       body.append(titleAndDetail(`${video.name}（${percent}%）`, resume));
       const remove = button('削除', () => this.mutate('interrupted-status', async () => {

@@ -231,7 +231,7 @@ export async function deleteInterrupted(id) {
   }
 }
 
-export async function beginImport({ name, originalName = name, size, type }, { allowDuplicate, signal, transferId, folderId } = {}) {
+export async function beginImport({ name, originalName = name, size, type }, { allowDuplicate, signal, transferId, folderId, folderName } = {}) {
   const release = await lockImport(originalName);
   try {
     const db = await openDatabase();
@@ -262,14 +262,14 @@ export async function beginImport({ name, originalName = name, size, type }, { a
       if (transferId) video.transferId = transferId;
       await write('videos', (tx) => tx.objectStore('videos').add(video));
     }
-    return importWriter(video, release);
+    return importWriter(video, release, folderName);
   } catch (error) {
     release();
     throw error;
   }
 }
 
-function importWriter(video, release) {
+function importWriter(video, release, folderName) {
   const { id, size, savedBytes } = video;
   activeImports.add(id);
   let loaded = savedBytes;
@@ -308,6 +308,17 @@ function importWriter(video, release) {
       if (loaded !== size) throw new Error('動画データが途中で途切れました。');
       await commit((transaction, videos, entry) => {
         const save = (folderId) => videos.put({ ...entry, folderId, savedBytes: loaded, state: 'ready', addedAt: Date.now() });
+        if (folderName) {
+          const folders = transaction.objectStore('folders');
+          const request = folders.getAll();
+          request.onsuccess = () => {
+            const existing = request.result.find((folder) => folder.name === folderName);
+            const id = existing?.id ?? crypto.randomUUID();
+            if (!existing) folders.add({ id, name: folderName });
+            save(id);
+          };
+          return;
+        }
         if (!entry.folderId) {
           save(null);
           return;

@@ -106,11 +106,12 @@
     <section id="receive-view" aria-labelledby="receive-title" hidden>
       <header class="page-title"><h1 id="receive-title">受け取る</h1></header>
       <section class="section" aria-labelledby="station-title">
-        <h2 id="station-title">パソコン（動画ステーション）</h2>
+        <h2 id="station-title">パソコン（iPhoneステーション）</h2>
         <div class="group panel">
           <p id="station-connection" role="status"></p>
+          <p id="station-migration" class="note" hidden>以前の動画ステーションの登録情報を削除しました。iPhoneステーションの番号で登録し直してください。</p>
           <form id="station-pair">
-            <label class="field" for="station-code">動画ステーションの6桁の登録番号</label>
+            <label class="field" for="station-code">iPhoneステーションの6桁の登録番号</label>
             <div class="form-actions">
               <input id="station-code" class="text-input" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required placeholder="000000">
               <button id="station-register" class="action" type="submit">登録</button>
@@ -140,6 +141,22 @@
           <h2 id="station-queue-title">取得・受信状況</h2>
           <ul id="station-jobs" class="group" aria-labelledby="station-queue-title"></ul>
         </div>
+        <section id="folder-station-section" class="station-list" aria-labelledby="folder-station-title" hidden>
+          <h2 id="folder-station-title">パソコンのフォルダから受け取る</h2>
+          <div class="group panel">
+            <div id="folder-station-tools" class="form-actions" hidden>
+              <button id="folder-station-refresh" type="button">一覧を更新</button>
+              <button id="folder-station-select" type="button" aria-pressed="false">選択</button>
+              <button id="folder-station-selected" class="action" type="button" hidden>選択した動画を受け取る</button>
+              <button id="folder-station-all" class="action" type="button">すべて受け取る（未受け取りのみ）</button>
+            </div>
+            <p id="folder-station-status" class="status" role="status" hidden></p>
+            <div id="folder-station-progress" class="transfer-progress" hidden>
+              <progress max="100" value="0" aria-label="フォルダからの受信の進捗"></progress><p></p>
+            </div>
+          </div>
+          <div id="folder-station-files"></div>
+        </section>
       </section>
       <section class="section" aria-labelledby="receive-pc-title">
         <h2 id="receive-pc-title">一時接続で受け取る</h2>

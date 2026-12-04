@@ -1,5 +1,6 @@
 import { StationClient } from './station-client.js';
 import { ask } from './dialog.js';
+import { setupFolderStation } from './folder-station.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -22,7 +23,7 @@ function row(title, detail) {
   return item;
 }
 
-export function setupStation({ status, folders, ...callbacks }) {
+export function setupStation({ status, folders, folderOptions, ...callbacks }) {
   const query = byId('station-query');
   const folder = byId('station-folder');
   const resultList = byId('station-results');
@@ -38,6 +39,9 @@ export function setupStation({ status, folders, ...callbacks }) {
   const reception = new Map();
   const report = (message, error) => status('station-status', message, error);
   const reportError = (error) => report(error.message, true);
+  const folderStation = setupFolderStation({
+    ...folderOptions, status, request: (...args) => client.request(...args),
+  });
 
   function renderJobs() {
     const queue = jobs.map((job) => {
@@ -112,15 +116,18 @@ export function setupStation({ status, folders, ...callbacks }) {
 
   const client = new StationClient({
     ...callbacks,
-    state: ({ registered, connected: ready, pairing, message }) => {
+    state: ({ registered, connected: ready, pairing, needsRegistration, message }) => {
       connected = ready;
       const connection = byId('station-connection');
-      connection.textContent = message || (registered ? 'パソコンに接続中…' : '動画ステーションで「新しいiPhoneを登録」を押してください。');
+      connection.textContent = message || (registered ? 'パソコンに接続中…' : 'iPhoneステーションで「新しいiPhoneを登録」を押してください。');
+      byId('station-migration').hidden = !needsRegistration;
       byId('station-pair').hidden = registered;
       byId('station-code').disabled = pairing;
       byId('station-register').disabled = pairing;
       byId('station-search').hidden = !registered;
       byId('station-forget').hidden = !registered;
+      byId('folder-station-section').hidden = !registered;
+      folderStation.connectionChanged(registered, ready);
       renderJobs();
       enableSearch();
     },
@@ -130,7 +137,8 @@ export function setupStation({ status, folders, ...callbacks }) {
       else reception.set(id, percent);
       renderJobs();
     },
-  });
+  }, folderStation.receiver);
+  client.publish();
 
   async function enqueue(selected) {
     if (busy || !connected) return;
@@ -154,7 +162,7 @@ export function setupStation({ status, folders, ...callbacks }) {
     client.pair(code, /iPad/.test(navigator.userAgent) ? 'iPad' : 'iPhone');
   };
   byId('station-forget').onclick = async () => {
-    const choice = await ask({ title: 'この端末の登録情報を消しますか？', text: 'パソコン側の登録と取得待ちは、動画ステーションの「登録済みの端末」から削除できます。',
+    const choice = await ask({ title: 'この端末の登録情報を消しますか？', text: 'パソコン側の登録と取得待ちは、iPhoneステーションの「登録済みの端末」から削除できます。',
       choices: [['forget', '登録を解除'], ['', 'キャンセル']] });
     if (!choice) return;
     entries = [];
@@ -190,8 +198,9 @@ export function setupStation({ status, folders, ...callbacks }) {
   };
 
   return {
-    ensure: () => client.ensure(true),
+    ensure: (refresh) => { client.ensure(true); if (refresh) folderStation.refresh(); },
     stop: () => client.stop(),
+    libraryChanged: folderStation.libraryChanged,
     refreshFolders: () => {
       const selected = folder.value;
       const options = folders();

@@ -129,16 +129,20 @@ export class TransferSession {
     return outcome;
   }
 
-  attach(connection) {
+  attachStation(connection) { this.attach(connection, true); }
+
+  append(data) { if (this.link) this.handleData(this.link, data); }
+
+  attach(connection, station = false) {
     if (!connection) {
       this.failPeer('パソコンとの接続を開始できませんでした。');
       return;
     }
-    const link = { connection, lastPacket: performance.now(), cancellation: new AbortController() };
+    const link = { connection, station, lastPacket: performance.now(), cancellation: new AbortController() };
     this.link = link;
     this.progress(null);
     link.timer = setTimeout(() => this.endLink(link, '端末間で接続できません。同じWi-Fiに接続しているか確認してください。', true), CONNECTION_TIMEOUT);
-    connection.on('open', () => {
+    const opened = () => {
       if (this.link !== link) return;
       link.wasOpen = true;
       clearTimeout(link.timer);
@@ -149,9 +153,13 @@ export class TransferSession {
           }
         }, 4000);
       }
-      this.log('WebRTC接続を確立しました。');
-      this.status(this.isSender ? '接続しました。送る動画を選んでください。' : '接続しました。パソコンで動画を選んでください。');
-    });
+      if (!station) {
+        this.log('WebRTC接続を確立しました。');
+        this.status(this.isSender ? '接続しました。送る動画を選んでください。' : '接続しました。パソコンで動画を選んでください。');
+      }
+    };
+    if (station) { opened(); return; }
+    connection.on('open', opened);
     connection.on('data', (value) => this.handleData(link, value));
     connection.on('close', () => {
       const interrupted = !!(link.file || link.moreExpected || link.sending || !link.wasOpen);
@@ -173,7 +181,7 @@ export class TransferSession {
 
     const cleanup = async () => {
       await link.task;
-      if (!link.file?.writer) return false;
+      if (!link.file?.writer?.close) return false;
       link.file.writer.close();
       link.file = null;
       this.storageChanged();
@@ -242,6 +250,10 @@ export class TransferSession {
 
   async storeReceived(link, message) {
     if (message.kind === 'file' && !link.file && fileHeader(message)) {
+      if (link.station && (!/^[0-9a-f]{64}$/.test(message.transferId) ||
+          typeof message.folder !== 'string' || message.folder.length > 255)) {
+        throw new Error('動画フォルダの受信情報が正しくありません。');
+      }
       if (message.index === 1) {
         this.skipped(null);
         this.keepAwake(true);
@@ -250,6 +262,8 @@ export class TransferSession {
       link.file = file;
       file.writer = await beginImport(file, {
         signal: link.cancellation.signal,
+        transferId: link.station ? file.transferId : undefined,
+        folderName: link.station ? file.folder : undefined,
         allowDuplicate: async (name) => {
           link.waitingDecision = true;
           const pending = () => sendControl(link, { kind: 'pending', step: 'file' });
@@ -267,6 +281,13 @@ export class TransferSession {
       });
       if (this.link !== link) return;
       link.moreExpected = file.index < file.total;
+      if (file.writer?.complete) {
+        link.file = null;
+        if (!link.moreExpected) this.keepAwake(false);
+        this.progress(null);
+        sendControl(link, { kind: 'ack', step: 'file', complete: true, bytes: file.size });
+        return;
+      }
       if (!file.writer) {
         link.file = null;
         if (!link.moreExpected) this.keepAwake(false);

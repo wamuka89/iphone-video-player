@@ -5,7 +5,7 @@ export const CHUNK_SIZE = 64 * 1024;
 export const CONNECTION_TIMEOUT = 20_000;
 const TRANSFER_TIMEOUT = 45_000;
 const BUFFER_LIMIT = 1024 * 1024;
-const LABEL = 'ivp-video-station-v1';
+const LABEL = 'ivp-video-v2';
 const FRAGMENT = 12000;
 const MESSAGE_LIMIT = 32 * 1024 * 1024;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,8 +19,6 @@ export function connect(peer, id) {
   return peer.connect(id, { label: LABEL, serialization: 'raw', reliable: true });
 }
 
-export const compatible = (connection) => connection.label === LABEL && connection.serialization === 'raw';
-
 export function peerError(error) {
   if (error.type === 'peer-unavailable') return 'パソコンが見つかりません（ステーションが起動しているか確認）。';
   if (['network', 'socket-error', 'socket-closed', 'server-error'].includes(error.type)) {
@@ -31,7 +29,7 @@ export function peerError(error) {
 }
 
 export class Wire {
-  constructor(connection, { onOpen, onMessage, onBinary, onClose }) {
+  constructor(connection, { onOpen, onMessage, onBinary, onRaw, onClose }) {
     this.connection = connection;
     this.controller = new AbortController();
     this.signal = this.controller.signal;
@@ -54,6 +52,7 @@ export class Wire {
           onBinary(value);
           return;
         }
+        if (onRaw && typeof value === 'string' && value.startsWith('{')) { onRaw(value); return; }
         if (typeof value !== 'string' || !['+', '='].includes(value[0])) throw new Error('受信したメッセージが正しくありません。');
         this.fragmentLength += value.length - 1;
         if (this.fragmentLength > MESSAGE_LIMIT) throw new Error('受信したメッセージが大きすぎます。');
@@ -108,88 +107,5 @@ export class Wire {
     });
     this.controls = task.catch(() => {});
     return task;
-  }
-}
-
-export class Sender {
-  constructor(wire) { this.wire = wire; }
-
-  onMessage(message) {
-    if (!['ack', 'pending', 'transfer-error'].includes(message.kind)) return false;
-    if (message.attempt !== this.attempt) return true;
-    if (message.kind === 'transfer-error') this.rejected = new Error(String(message.error).slice(0, 300));
-    this.pending?.(message);
-    return true;
-  }
-
-  expect(control) {
-    if (this.rejected) return Promise.reject(this.rejected);
-    return new Promise((resolve, reject) => {
-      const { signal } = this.wire;
-      const transfer = this.transferSignal;
-      let timer;
-      let settled = false;
-      const finish = (callback, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', abort);
-        transfer?.removeEventListener('abort', abort);
-        this.pending = null;
-        callback(value);
-      };
-      const abort = () => finish(reject, transfer?.reason || signal.reason);
-      const wait = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => finish(reject, new Error('iPhone から保存の応答がありません。')), TRANSFER_TIMEOUT);
-      };
-      if (signal.aborted || transfer?.aborted) { abort(); return; }
-      signal.addEventListener('abort', abort, { once: true });
-      transfer?.addEventListener('abort', abort, { once: true });
-      this.pending = (message) => {
-        if (message.kind === 'transfer-error') finish(reject, new Error(String(message.error).slice(0, 300)));
-        else if (message.step === control.kind && message.kind === 'pending') wait();
-        else if (message.step === control.kind && message.kind === 'ack') finish(resolve, message);
-        else finish(reject, new Error('iPhone からの保存結果が一致しません。'));
-      };
-      wait();
-      this.wire.send({ ...control, attempt: this.attempt }).catch((error) => finish(reject, error));
-    });
-  }
-
-  async send(job, attempt, readPart, progress, signal) {
-    this.attempt = attempt;
-    this.transferSignal = signal;
-    this.rejected = null;
-    const { size } = job.metadata;
-    const reply = await this.expect({ kind: 'file', jobId: job.id, folderId: job.folderId, metadata: job.metadata });
-    if (reply.skipped === true) return { skipped: true };
-    if (reply.complete === true && reply.bytes === size) return { skipped: false };
-    const offset = reply.bytes;
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > size || (offset !== size && offset % PART_SIZE)) {
-      throw new Error('iPhone の保存済み位置が正しくありません。');
-    }
-    const update = (bytes) => progress(Math.min(99, Math.floor(bytes / size * 100)));
-    update(offset);
-    const max = this.wire.connection.peerConnection?.sctp?.maxMessageSize;
-    const chunkSize = max > 0 ? Math.min(CHUNK_SIZE, max) : CHUNK_SIZE;
-    for (let start = offset; start < size; start += PART_SIZE) {
-      signal.throwIfAborted();
-      const end = Math.min(start + PART_SIZE, size);
-      const part = await readPart(start, end);
-      if (part.byteLength !== end - start) throw new Error('送信する動画のサイズが正しくありません。');
-      for (let index = 0; index < part.byteLength; index += chunkSize) {
-        signal.throwIfAborted();
-        if (this.rejected) throw this.rejected;
-        await this.wire.write(part.slice(index, index + chunkSize));
-      }
-      const saved = await this.expect({ kind: 'part', bytes: end });
-      if (saved.bytes !== end) throw new Error('iPhone の保存済み位置が一致しません。');
-      update(end);
-    }
-    const saved = await this.expect({ kind: 'finish', bytes: size });
-    if (saved.bytes !== size) throw new Error('iPhone の保存結果が一致しません。');
-    progress(100);
-    return { skipped: false };
   }
 }

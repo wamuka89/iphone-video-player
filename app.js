@@ -151,6 +151,7 @@ const library = new Library({
   refreshed: () => {
     updatePlaybackNavigation();
     station.refreshFolders();
+    station.libraryChanged();
   },
   saveSort: (value) => saveSetting('sort', value),
 });
@@ -206,6 +207,11 @@ const station = setupStation({
   enabled: () => location.hash !== '#send', status, folders: () => library.folders,
   allowDuplicate, libraryChanged: storageChanged, skipped: recordSkipped, log,
   keepAwake: (active) => keepAwake('station', active),
+  folderOptions: {
+    sizeText, videos: () => library.videos, allowDuplicate, storageChanged, skipped: recordSkipped, log,
+    progress: (value) => progress('folder-station-progress', value),
+    keepAwake: (active) => keepAwake('folder-station', active),
+  },
 });
 
 function receiveControls() {
@@ -431,7 +437,7 @@ function syncRoute() {
     sender = null;
   }
   if (view === 'settings') void updateStorage();
-  station.ensure();
+  station.ensure(view === 'receive');
   void library.refresh();
 }
 
@@ -446,7 +452,7 @@ window.addEventListener('pagehide', (event) => {
 });
 window.addEventListener('pageshow', (event) => {
   if (event.persisted && location.hash !== '#send') {
-    station.ensure();
+    station.ensure(location.hash === '#receive');
     storageChanged();
   }
 });
