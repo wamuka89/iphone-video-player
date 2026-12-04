@@ -90,6 +90,7 @@ export class Player {
     try {
       const { video, blob } = await loadVideo(id);
       if (this.request !== request) return;
+      this.show(video.name);
       this.url = URL.createObjectURL(blob);
       this.video.src = this.url;
       this.lastSaved = performance.now();

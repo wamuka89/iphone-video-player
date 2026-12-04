@@ -1,10 +1,13 @@
-import { PART_SIZE, beginImport, clearInterruptedImports, deleteVideo, errorMessage, listVideos, videoInfo } from './storage.js';
+import { PART_SIZE, beginImport, errorMessage, videoInfo } from './storage.js';
 import { TransferSession } from './transfer.js';
 import { Player } from './player.js';
+import { ScreenAwake } from './wake-lock.js';
+import { Library } from './library.js';
+import { ask } from './dialog.js';
 
 const byId = (id) => document.getElementById(id);
-const dateFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium' });
-const settingsKey = `ivp:background:${new URL('.', import.meta.url).pathname}`;
+const path = new URL('.', import.meta.url).pathname;
+const lines = [];
 
 function sizeText(bytes) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -16,7 +19,6 @@ function sizeText(bytes) {
   return `${bytes.toLocaleString('ja-JP', { maximumFractionDigits: index ? 1 : 0 })} ${units[index]}`;
 }
 
-const lines = [];
 function log(message) {
   const time = new Date().toLocaleTimeString('ja-JP', { hour12: false });
   lines.push(`${time} ${String(message).replace(/[\r\n]+/g, ' ')}`);
@@ -39,16 +41,24 @@ function progress(id, value) {
   if (!value) return;
   const { name, index, total, speed, percent } = value;
   element.querySelector('progress').value = percent;
-  element.querySelector('p').textContent = `${index}本目 / 全${total}本 · ${percent}% · ${sizeText(speed)}/秒 · ${name}`;
+  const rate = speed === undefined ? '' : ` · ${sizeText(speed)}/秒`;
+  element.querySelector('p').textContent = `${index}本目 / 全${total}本 · ${percent}%${rate} · ${name}`;
+}
+
+function readSetting(key) {
+  try { return localStorage.getItem(`ivp:${key}:${path}`); }
+  catch (error) { log(`設定の読み込み：${errorMessage(error)}`); }
+}
+
+function saveSetting(key, value) {
+  try { localStorage.setItem(`ivp:${key}:${path}`, value); }
+  catch (error) { log(`設定の保存：${errorMessage(error)}`); }
 }
 
 const player = new Player({
   video: byId('video'), audio: byId('audio'), log,
   status: (message, error) => status('player-status', message, error),
-  show: (name) => {
-    byId('playback-title').textContent = name;
-    byId('playback').hidden = !name;
-  },
+  show: (name) => { byId('playback-title').textContent = name || '動画'; },
   speed: (rate) => {
     for (const button of byId('speeds').querySelectorAll('button')) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.rate) === rate));
@@ -57,31 +67,46 @@ const player = new Player({
   showAudioMode: (available, audioOnly, playing) => {
     const toggle = byId('audio-only-toggle');
     toggle.hidden = !available;
-    toggle.textContent = audioOnly ? '動画再生に戻る' : '🎧 音声だけで聴く';
-    byId('playback').dataset.audioOnly = String(audioOnly);
-    byId('video').controls = !audioOnly;
-    byId('video').inert = audioOnly;
+    toggle.textContent = audioOnly ? '動画再生に戻る' : '音声だけで聴く';
+    byId('video').hidden = audioOnly;
     byId('audio').hidden = !audioOnly;
     const state = byId('audio-only-status');
     state.hidden = !audioOnly;
     state.textContent = playing ? '音声のみ再生中' : '音声のみモード（一時停止中）';
   },
 });
-
-function unlockFromGesture(event) {
-  if (event.isTrusted) player.unlockAudio();
-}
+const awake = new ScreenAwake(byId('wake-video'), log);
 
 for (const eventName of ['pointerup', 'touchend', 'click']) {
-  document.addEventListener(eventName, unlockFromGesture, { capture: true, passive: true });
+  document.addEventListener(eventName, (event) => {
+    if (event.isTrusted) player.unlockAudio();
+  }, { capture: true, passive: true });
 }
+byId('audio-only-toggle').addEventListener('click', () => player.toggleAudioOnly());
+byId('speeds').addEventListener('click', (event) => {
+  if (event.target instanceof HTMLButtonElement) player.setRate(Number(event.target.dataset.rate));
+});
 
-function onButtonClick(button, action) {
-  button.addEventListener('click', (event) => {
-    unlockFromGesture(event);
-    action(event);
-  });
-}
+const background = byId('background-mode');
+const savedBackground = readSetting('background');
+background.querySelectorAll('input').forEach((input) => {
+  if (input.value === savedBackground) input.checked = true;
+});
+player.setMethod(background.querySelector(':checked').value);
+background.addEventListener('change', (event) => {
+  player.setMethod(event.target.value);
+  saveSetting('background', event.target.value);
+});
+const sort = byId('sort-videos');
+if (readSetting('sort') === 'name') sort.value = 'name';
+const skipDuplicates = byId('skip-duplicates');
+skipDuplicates.checked = readSetting('skip-duplicates') === 'true';
+skipDuplicates.addEventListener('change', () => saveSetting('skip-duplicates', skipDuplicates.checked));
+
+const sendUrl = new URL('./index.html#send', import.meta.url);
+const sendLink = byId('send-url');
+sendLink.href = sendUrl;
+sendLink.textContent = sendUrl.href;
 
 async function updateStorage() {
   const element = byId('storage-info');
@@ -95,92 +120,122 @@ async function updateStorage() {
   }
 }
 
-let refreshVersion = 0;
-async function refreshLibrary() {
-  const version = ++refreshVersion;
-  void updateStorage();
-  try {
-    const videos = await listVideos();
-    if (version !== refreshVersion) return;
-    const rows = videos.map((video) => {
-      const row = document.createElement('li');
-      const open = document.createElement('button');
-      open.type = 'button';
-      open.className = 'video-open';
-      const details = document.createElement('small');
-      details.textContent = `${sizeText(video.size)} ・ 追加日 ${dateFormat.format(video.addedAt)}`;
-      open.append(video.name, details);
-      onButtonClick(open, () => {
-        void player.open(video.id, video.name);
-        byId('playback').scrollIntoView({ block: 'start' });
-      });
-
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'delete';
-      remove.textContent = '削除';
-      remove.setAttribute('aria-label', `「${video.name}」を削除`);
-      onButtonClick(remove, async () => {
-        if (!confirm(`「${video.name}」をアプリ内から削除しますか？`)) return;
-        remove.disabled = true;
-        try {
-          if (player.id === video.id) player.close();
-          await deleteVideo(video.id);
-          await refreshLibrary();
-        } catch (error) {
-          status('library-status', `削除エラー。${errorMessage(error)}`, true);
-          log(`削除エラー：${errorMessage(error)}`);
-          remove.disabled = false;
-        }
-      });
-      row.append(open, remove);
-      return row;
-    });
-    byId('videos').replaceChildren(...rows);
-    status('library-status', rows.length ? '' : '保存済みの動画はありません。');
-  } catch (error) {
-    if (version !== refreshVersion) return;
-    status('library-status', '保存済みの動画を読み込めませんでした。', true);
-    log(`一覧エラー：${errorMessage(error)}`);
-  }
+function navigate(hash, { replace = false, state = null } = {}) {
+  history[replace ? 'replaceState' : 'pushState'](state, '', hash);
+  syncRoute();
 }
 
-async function importFiles(files) {
-  if (!files.length) return;
-  const button = byId('import-button');
-  button.disabled = true;
-  let count = 0;
-  const failures = [];
-  for (const [index, file] of files.entries()) {
-    let writer;
-    try {
-      writer = await beginImport(videoInfo(file));
-      for (let offset = 0; offset < file.size; offset += PART_SIZE) {
-        const part = file.slice(offset, offset + PART_SIZE);
-        await writer.addPart(part);
-        const percent = Math.floor((offset + part.size) / file.size * 100);
-        status('import-status', `${index + 1}本目 / 全${files.length}本 · ${percent}% · ${file.name}`);
-      }
-      await writer.finish();
-      count += 1;
-      void refreshLibrary();
-    } catch (error) {
-      failures.push(errorMessage(error));
-      log(`ファイル取り込みエラー：${file.name} ${errorMessage(error)}`);
-      try { await writer?.abort(); }
-      catch (failure) { log(`書きかけデータの削除エラー：${errorMessage(failure)}`); }
-    }
+const library = new Library({
+  open: (id, folder) => navigate(`#play/${id}`, { state: { folder } }),
+  navigate, status, log, sizeText,
+  refreshed: updatePlaybackNavigation,
+  saveSort: (value) => saveSetting('sort', value),
+});
+
+function updatePlaybackNavigation() {
+  if (byId('play-view').hidden) return;
+  const video = library.videos.find(({ id }) => id === player.id);
+  const folder = video?.folderId ?? 'uncategorized';
+  const siblings = library.videosIn(folder);
+  const index = siblings.findIndex(({ id }) => id === player.id);
+  for (const [button, sibling] of [
+    [byId('previous-video'), index >= 1 ? siblings[index - 1] : undefined],
+    [byId('next-video'), index >= 0 ? siblings[index + 1] : undefined],
+  ]) {
+    button.disabled = !sibling;
+    button.onclick = sibling ? () => navigate(`#play/${sibling.id}`, { replace: true, state: history.state }) : null;
   }
-  status('import-status', `${count}本を保存しました。${failures.length ? ` ${failures.length}本の取り込みに失敗しました。${failures[0]}` : ''}`, !!failures.length);
-  button.disabled = false;
-  void refreshLibrary();
+  byId('back-from-play').href = video || history.state?.folder
+    ? `#folder/${history.state?.folder ?? folder}` : '#library';
 }
+
+byId('back-from-play').addEventListener('click', (event) => {
+  event.preventDefault();
+  if (history.state?.folder) history.back();
+  else navigate(event.currentTarget.hash, { replace: true });
+});
 
 let sender;
 let receiver;
+let receiverActive = false;
+let importing = false;
+let skippedCount = 0;
+
+function storageChanged() {
+  void library.refresh();
+  if (!byId('settings-view').hidden) void updateStorage();
+}
+
+function recordSkipped(name) {
+  skippedCount = name ? skippedCount + 1 : 0;
+  status('skipped-count', skippedCount ? `${skippedCount}本の重複をスキップしました。` : '');
+}
+
+async function allowDuplicate(name, signal) {
+  if (skipDuplicates.checked) return false;
+  return (await ask({
+    title: '同じ名前の動画がすでにあります。重複しているかもしれませんが、取り込みますか？',
+    text: name, choices: [['import', '取り込む'], ['', 'スキップ']], signal,
+  })) === 'import';
+}
+
+function receiveControls() {
+  byId('connect-button').disabled = receiverActive || importing;
+  byId('receive-code').disabled = receiverActive || importing;
+  byId('disconnect-button').hidden = !receiverActive;
+  byId('import-button').disabled = receiverActive || importing;
+}
+
+async function importFiles(files) {
+  if (!files.length || importing || receiverActive) return;
+  importing = true;
+  receiveControls();
+  recordSkipped(null);
+  status('import-status', '');
+  let count = 0;
+  const failures = [];
+  try {
+    for (const [index, file] of files.entries()) {
+      let writer;
+      try {
+        writer = await beginImport(videoInfo(file), { allowDuplicate });
+        if (!writer) {
+          recordSkipped(file.name);
+          continue;
+        }
+        awake.setActive(true);
+        const update = (bytes) => progress('import-progress', {
+          name: file.name, index: index + 1, total: files.length, percent: Math.floor(bytes / file.size * 100),
+        });
+        update(writer.offset);
+        for (let offset = writer.offset; offset < file.size; offset += PART_SIZE) {
+          const part = file.slice(offset, offset + PART_SIZE);
+          await writer.addPart(part);
+          update(offset + part.size);
+        }
+        await writer.finish();
+        count += 1;
+      } catch (error) {
+        failures.push(errorMessage(error));
+        log(`ファイル取り込み：${file.name} ${errorMessage(error)}`);
+        writer?.close();
+      }
+    }
+  } finally {
+    awake.setActive(false);
+    importing = false;
+    receiveControls();
+    progress('import-progress', null);
+    status('import-status', `${count}本を保存しました。${failures.length ? ` ${failures.length}本の取り込みに失敗しました。${failures[0]}` : ''}`, !!failures.length);
+    storageChanged();
+  }
+}
+
 function startSender() {
   sender?.close();
   progress('send-progress', null);
+  byId('send-skipped').replaceChildren();
+  byId('send-skipped').hidden = true;
   const session = new TransferSession({
     state: ({ code, message, error, ready, retry }) => {
       if (sender !== session) return;
@@ -191,115 +246,81 @@ function startSender() {
       status('send-status', message, error);
     },
     progress: (value) => { if (sender === session) progress('send-progress', value); },
+    skipped: (name) => {
+      const items = byId('send-skipped');
+      if (!name) {
+        items.replaceChildren();
+        items.hidden = true;
+        return;
+      }
+      const item = document.createElement('li');
+      item.className = 'row';
+      item.textContent = `${name} — スキップ（重複）`;
+      items.append(item);
+      items.hidden = false;
+    },
     log,
   });
   sender = session;
   session.start();
 }
 
-function receiveControls(active) {
-  byId('connect-button').disabled = active;
-  byId('receive-code').disabled = active;
-  byId('disconnect-button').hidden = !active;
-}
-
-function startReceiver(code) {
-  receiver?.close();
+async function startReceiver(code) {
+  const previous = receiver;
+  receiverActive = true;
+  receiveControls();
+  await previous?.close();
+  if (receiver !== previous || !receiverActive) return;
   progress('receive-progress', null);
+  recordSkipped(null);
   const session = new TransferSession({
-    code,
+    code, allowDuplicate, storageChanged, skipped: recordSkipped, log,
+    keepAwake: (active) => awake.setActive(active),
     state: ({ message, error, active }) => {
       if (receiver !== session) return;
-      receiveControls(active);
+      receiverActive = active;
+      receiveControls();
       status('receive-status', message, error);
     },
     progress: (value) => { if (receiver === session) progress('receive-progress', value); },
-    storageChanged: refreshLibrary,
-    log,
   });
   receiver = session;
   session.start();
 }
 
-function setReceivePanel(open) {
-  byId('receive-panel').hidden = !open;
-  byId('receive-button').setAttribute('aria-expanded', String(open));
-  if (!open && !byId('disconnect-button').hidden) void disconnectReceiver();
-}
-
 async function disconnectReceiver() {
   const session = receiver;
   receiver = null;
-  receiveControls(false);
-  const cleanup = await session?.close();
-  if (receiver) return;
-  const detail = cleanup === true ? ' 未完了のデータを削除しました。' : cleanup === null ? ' 書きかけデータの削除に失敗しました。' : '';
-  status('receive-status', `接続を終了しました。${detail}`, cleanup === null);
-  void updateStorage();
+  byId('disconnect-button').disabled = true;
+  const saved = await session?.close();
+  receiverActive = false;
+  receiveControls();
+  byId('disconnect-button').disabled = false;
+  const detail = saved === true ? ' 同じファイルを送ると続きから再開できます。' : '';
+  status('receive-status', `接続を終了しました。${detail}`);
+  storageChanged();
 }
 
-function syncMode() {
-  const sending = location.hash === '#send';
-  byId('send-view').hidden = !sending;
-  byId('library-view').hidden = sending;
-  byId('mode-link').href = sending ? '#home' : '#send';
-  byId('mode-link').textContent = sending ? '動画プレイヤー' : '送信モード';
-  if (sending) {
-    setReceivePanel(false);
-    player.close();
-    if (!sender) startSender();
-  } else if (sender) {
-    sender.close();
-    sender = null;
-  }
-}
-
-onButtonClick(byId('close-player'), () => player.close());
-onButtonClick(byId('audio-only-toggle'), () => player.toggleAudioOnly());
-onButtonClick(byId('speeds'), (event) => {
-  if (event.target instanceof HTMLButtonElement) player.setRate(Number(event.target.dataset.rate));
-});
-const setting = byId('background-mode');
-try {
-  const saved = localStorage.getItem(settingsKey);
-  if (Array.from(setting.options).some((option) => option.value === saved)) setting.value = saved;
-}
-catch (error) { log(`設定の読み込みエラー：${errorMessage(error)}`); }
-log(`visibility: ${document.visibilityState}`);
-player.setMethod(setting.value);
-setting.addEventListener('change', (event) => {
-  player.setMethod(setting.value);
-  unlockFromGesture(event);
-  try { localStorage.setItem(settingsKey, setting.value); }
-  catch (error) { log(`設定の保存エラー：${errorMessage(error)}`); }
-});
-
-onButtonClick(byId('import-button'), () => byId('import-files').click());
-byId('import-files').addEventListener('change', (event) => {
-  const files = [...event.target.files];
-  event.target.value = '';
-  void importFiles(files);
-});
-onButtonClick(byId('receive-button'), () => {
-  const open = byId('receive-panel').hidden;
-  setReceivePanel(open);
-  if (open) byId('receive-code').focus();
-});
 byId('receive-form').addEventListener('submit', (event) => {
-  unlockFromGesture(event);
   event.preventDefault();
   const code = byId('receive-code').value;
-  if (/^[0-9]{6}$/.test(code) && !byId('connect-button').disabled) startReceiver(code);
+  if (/^[0-9]{6}$/.test(code) && !receiverActive && !importing) void startReceiver(code);
 });
-onButtonClick(byId('disconnect-button'), () => void disconnectReceiver());
+byId('disconnect-button').addEventListener('click', () => void disconnectReceiver());
 
-onButtonClick(byId('new-code'), startSender);
-onButtonClick(byId('send-button'), () => byId('send-files').click());
-byId('send-files').addEventListener('change', (event) => {
-  const files = [...event.target.files];
-  event.target.value = '';
-  void sender?.send(files);
-});
+for (const [action, input, handle] of [
+  ['import-button', 'import-files', importFiles],
+  ['send-button', 'send-files', (files) => sender?.send(files)],
+]) {
+  byId(action).addEventListener('click', () => byId(input).click());
+  byId(input).addEventListener('change', (event) => {
+    const files = [...event.target.files];
+    event.target.value = '';
+    void handle(files);
+  });
+}
+
+byId('new-code').addEventListener('click', startSender);
 const dropZone = byId('drop-zone');
 for (const eventName of ['dragenter', 'dragover']) {
   dropZone.addEventListener(eventName, (event) => {
@@ -318,24 +339,70 @@ dropZone.addEventListener('drop', (event) => {
   void sender?.send([...event.dataTransfer.files]);
 });
 
-window.addEventListener('hashchange', syncMode);
+const routes = ['library', 'folder', 'play', 'receive', 'settings', 'send'];
+let currentHash;
+function syncRoute() {
+  if (currentHash === location.hash) return;
+  currentHash = location.hash;
+  let [view, id] = currentHash.slice(1).split('/');
+  if (!routes.includes(view) || (['folder', 'play'].includes(view) && !id)) {
+    view = 'library';
+    currentHash = '#library';
+    history.replaceState(null, '', currentHash);
+  }
+
+  for (const route of routes) byId(`${route}-view`).hidden = route !== view;
+  const tabs = byId('tabs');
+  tabs.hidden = view === 'play' || view === 'send';
+  document.body.classList.toggle('with-tabs', !tabs.hidden);
+  const tab = view === 'folder' ? 'library' : view;
+  tabs.querySelectorAll('a').forEach((link) => {
+    if (link.hash === `#${tab}`) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  window.scrollTo(0, 0);
+  library.setRoute(view === 'folder' ? id : '');
+
+  if (view === 'play') {
+    void player.open(id, library.videos.find((video) => video.id === id)?.name ?? '動画');
+    updatePlaybackNavigation();
+  } else {
+    player.close();
+  }
+
+  if (view === 'send') {
+    if (receiverActive) void disconnectReceiver();
+    if (!sender) startSender();
+    return;
+  }
+  if (sender) {
+    sender.close();
+    sender = null;
+  }
+  if (view === 'settings') void updateStorage();
+  void library.refresh();
+}
+
+window.addEventListener('hashchange', syncRoute);
+window.addEventListener('popstate', syncRoute);
 window.addEventListener('pagehide', (event) => {
   if (event.persisted) return;
   sender?.close();
   receiver?.close();
+  awake.setActive(false);
 });
-syncMode();
-void refreshLibrary();
-clearInterruptedImports().then(updateStorage).catch((error) => log(`未完了データの確認エラー：${errorMessage(error)}`));
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && location.hash !== '#send') storageChanged();
+});
+log(`visibility: ${document.visibilityState}`);
+syncRoute();
 
-if (navigator.storage?.persist) {
+if (location.hash !== '#send' && navigator.storage?.persist) {
   navigator.storage.persist().then((persisted) => log(`永続ストレージ：${persisted ? '有効' : '未許可'}`))
-    .catch((error) => log(`永続ストレージの確認エラー：${errorMessage(error)}`));
+    .catch((error) => log(`永続ストレージの確認：${errorMessage(error)}`));
 }
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready)
     .then(() => log('オフライン起動の準備ができました。'))
-    .catch((error) => log(`Service Worker エラー：${errorMessage(error)}`));
-} else {
-  log('オフライン起動にはHTTPSまたはlocalhostが必要です。');
+    .catch((error) => log(`Service Worker：${errorMessage(error)}`));
 }

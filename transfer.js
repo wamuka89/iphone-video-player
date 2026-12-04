@@ -1,10 +1,11 @@
+import './vendor/peerjs.min.js';
 import { PART_SIZE, beginImport, errorMessage, videoInfo } from './storage.js';
 
 const CHUNK_SIZE = 64 * 1024;
 const BUFFER_LIMIT = 1024 * 1024;
 const CONNECTION_TIMEOUT = 20_000;
 const TRANSFER_TIMEOUT = 45_000;
-const LABEL = 'ivp-video-v1';
+const LABEL = 'ivp-video-v2';
 
 function pairingCode() {
   return String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
@@ -24,7 +25,7 @@ function peerError(error) {
 
 function chunkProgress(file, bytes, final = false) {
   const seconds = Math.max((performance.now() - file.started) / 1000, 0.001);
-  return { name: file.name, index: file.index, total: file.total, speed: bytes / seconds,
+  return { name: file.name, index: file.index, total: file.total, speed: (bytes - file.offset) / seconds,
     percent: final ? 100 : Math.min(99, Math.floor(bytes / file.size * 100)) };
 }
 
@@ -40,12 +41,12 @@ function fileHeader(value) {
 }
 
 export class TransferSession {
-  constructor({ code = '', state, progress, storageChanged, log }) {
+  constructor({ code = '', state, progress, storageChanged, allowDuplicate, keepAwake, skipped, log }) {
     this.isSender = !code;
     this.code = code;
     this.state = state;
     this.progress = progress;
-    this.storageChanged = storageChanged;
+    Object.assign(this, { storageChanged, allowDuplicate, keepAwake, skipped });
     this.log = log;
   }
 
@@ -133,7 +134,7 @@ export class TransferSession {
       this.failPeer('パソコンとの接続を開始できませんでした。');
       return;
     }
-    const link = { connection, lastPacket: performance.now() };
+    const link = { connection, lastPacket: performance.now(), cancellation: new AbortController() };
     this.link = link;
     this.progress(null);
     link.timer = setTimeout(() => this.endLink(link, '端末間で接続できません。同じWi-Fiに接続しているか確認してください。', true), CONNECTION_TIMEOUT);
@@ -143,7 +144,7 @@ export class TransferSession {
       clearTimeout(link.timer);
       if (!this.isSender) {
         link.watchdog = setInterval(() => {
-          if ((link.file || link.moreExpected) && performance.now() - link.lastPacket > TRANSFER_TIMEOUT) {
+          if (!link.waitingDecision && (link.file || link.moreExpected) && performance.now() - link.lastPacket > TRANSFER_TIMEOUT) {
             this.endLink(link, '受信が途中で止まりました。', true);
           }
         }, 4000);
@@ -165,20 +166,21 @@ export class TransferSession {
     if (!this.isSender) this.connecting = false;
     clearTimeout(link.timer);
     clearInterval(link.watchdog);
+    link.cancellation.abort();
     link.ack?.reject(new Error(message || '転送が中断されました。'));
     link.connection.close();
+    if (!this.isSender) this.keepAwake(false);
 
-    const hadFile = !!link.file;
     const cleanup = async () => {
       await link.task;
       if (!link.file?.writer) return false;
-      await link.file.writer.abort();
+      link.file.writer.close();
       link.file = null;
       this.storageChanged();
       return true;
     };
     const outcome = cleanup().catch((failure) => {
-      this.log(`書きかけデータの削除エラー：${errorMessage(failure)}`);
+      this.log(`中断処理エラー：${errorMessage(failure)}`);
       return null;
     });
     this.cleanup = outcome;
@@ -187,13 +189,9 @@ export class TransferSession {
       this.log(message);
       const retry = this.isSender && !this.peer?.open;
       this.status(message, { error, retry });
-      if (hadFile) {
-        void outcome.then((success) => {
-          if (this.link || !this.peer) return;
-          if (success === null) this.status(`${message} 書きかけデータの削除に失敗しました。`, { error: true, retry });
-          if (success === true) this.status(`${message} 未完了のデータを削除しました。`, { error: true, retry });
-        });
-      }
+      void outcome.then((saved) => {
+        if (saved && !this.link) this.status(`${message} 同じファイルを送ると続きから再開できます。`, { error: true, retry });
+      });
     }
     if (!this.isSender && this.peer) {
       const peer = this.peer;
@@ -222,7 +220,7 @@ export class TransferSession {
       if (message.kind === 'error') {
         this.endLink(link, `相手側で転送に失敗しました。 ${String(message.message).slice(0, 180)}`, true);
       } else if (this.isSender) {
-        if (message.kind !== 'ack' || !link.ack) throw new Error('受信側から予期しない応答がありました。');
+        if (!['ack', 'pending'].includes(message.kind) || !link.ack) throw new Error('受信側から予期しない応答がありました。');
         link.ack.resolve(message);
       } else {
         if (link.task) throw new Error('保存中に追加のデータを受信しました。');
@@ -244,13 +242,44 @@ export class TransferSession {
 
   async storeReceived(link, message) {
     if (message.kind === 'file' && !link.file && fileHeader(message)) {
-      const file = { ...message, parts: [], buffered: 0, savedBytes: 0, started: performance.now() };
+      if (message.index === 1) this.skipped(null);
+      const file = { ...message, parts: [], buffered: 0 };
       link.file = file;
-      file.writer = await beginImport(file);
+      file.writer = await beginImport(file, {
+        signal: link.cancellation.signal,
+        allowDuplicate: async (name) => {
+          link.waitingDecision = true;
+          const pending = () => sendControl(link, { kind: 'pending', step: 'file' });
+          pending();
+          const timer = setInterval(() => {
+            try { pending(); } catch (error) { this.reportTransferError(link, error); }
+          }, 10_000);
+          try { return await this.allowDuplicate(name, link.cancellation.signal); }
+          finally {
+            clearInterval(timer);
+            link.waitingDecision = false;
+            link.lastPacket = performance.now();
+          }
+        },
+      });
       if (this.link !== link) return;
+      link.moreExpected = file.index < file.total;
+      if (!file.writer) {
+        link.file = null;
+        if (!link.moreExpected) this.keepAwake(false);
+        this.skipped(file.name);
+        this.progress(null);
+        this.status(link.moreExpected ? '重複をスキップしました。次の動画を待っています。' : '受け取りが完了しました。');
+        sendControl(link, { kind: 'ack', step: 'file', skipped: true });
+        return;
+      }
+      file.savedBytes = file.offset = file.writer.offset;
+      file.started = performance.now();
+      this.keepAwake(true);
+      this.storageChanged();
       this.status('動画を受信中…');
-      this.progress(chunkProgress(file, 0));
-      sendControl(link, { kind: 'ack', step: 'file', bytes: 0 });
+      this.progress(chunkProgress(file, file.offset));
+      sendControl(link, { kind: 'ack', step: 'file', bytes: file.offset });
       return;
     }
 
@@ -273,6 +302,7 @@ export class TransferSession {
       link.moreExpected = file.index < file.total;
       this.storageChanged();
       if (this.link !== link) return;
+      if (!link.moreExpected) this.keepAwake(false);
       this.progress(chunkProgress(file, file.size, true));
       this.status(file.index === file.total ? '受信と保存が完了しました。' : '動画を保存しました。次の動画を待っています。');
       sendControl(link, { kind: 'ack', step: 'finish', bytes: file.size });
@@ -283,20 +313,33 @@ export class TransferSession {
 
   expectAck(link, control, bytes) {
     return new Promise((resolve, reject) => {
+      let timer;
       const settle = (callback, value) => {
         clearTimeout(timer);
         link.ack = null;
         callback(value);
       };
       const fail = (error) => settle(reject, error);
-      const timer = setTimeout(() => fail(new Error('受信側から応答がありません。')), TRANSFER_TIMEOUT);
+      const resetTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => fail(new Error('受信側から応答がありません。')), TRANSFER_TIMEOUT);
+      };
+      resetTimer();
       link.ack = {
         reject: fail,
         resolve: (message) => {
-          if (message.step !== control.kind || message.bytes !== bytes) {
+          const header = control.kind === 'file';
+          if (header && message.kind === 'pending' && message.step === 'file') {
+            resetTimer();
+            return;
+          }
+          const validOffset = Number.isSafeInteger(message.bytes) && message.bytes >= 0 &&
+            (message.bytes === control.size || (message.bytes < control.size && message.bytes % PART_SIZE === 0));
+          if (message.kind !== 'ack' || message.step !== control.kind ||
+              !(header ? message.skipped === true || validOffset : message.bytes === bytes)) {
             fail(new Error('受信側の保存結果が一致しません。'));
           } else {
-            settle(resolve);
+            settle(resolve, message);
           }
         },
       };
@@ -327,17 +370,26 @@ export class TransferSession {
       return;
     }
     link.sending = true;
+    this.skipped(null);
     this.status('動画を送信中…');
     try {
       const max = link.connection.peerConnection?.sctp?.maxMessageSize;
       const chunkSize = max > 0 ? Math.min(CHUNK_SIZE, max) : CHUNK_SIZE;
       for (const [index, { file, info }] of entries.entries()) {
         const header = { ...info, kind: 'file', index: index + 1, total: entries.length };
-        const progress = { ...header, started: performance.now() };
+        const progress = { ...header, offset: 0, started: performance.now() };
         this.progress(chunkProgress(progress, 0));
-        await this.expectAck(link, header, 0);
+        const reply = await this.expectAck(link, header);
+        if (reply.skipped) {
+          this.skipped(file.name);
+          this.progress(null);
+          continue;
+        }
+        progress.offset = reply.bytes;
+        progress.started = performance.now();
+        this.progress(chunkProgress(progress, reply.bytes));
 
-        for (let start = 0; start < file.size; start += PART_SIZE) {
+        for (let start = reply.bytes; start < file.size; start += PART_SIZE) {
           const end = Math.min(start + PART_SIZE, file.size);
           let offset = start;
           while (offset < end) {
@@ -356,7 +408,7 @@ export class TransferSession {
         this.progress(chunkProgress(progress, file.size, true));
       }
       link.sending = false;
-      if (this.link === link) this.status('送信と相手側での保存が完了しました。');
+      if (this.link === link) this.status('送信処理が完了しました。');
     } catch (error) {
       this.reportTransferError(link, error);
     }

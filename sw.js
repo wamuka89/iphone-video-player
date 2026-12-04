@@ -1,10 +1,12 @@
 const scope = self.registration.scope;
 const cachePrefix = `ivp:${scope}:`;
-const cacheName = `${cachePrefix}v3`;
+const cacheName = `${cachePrefix}v4`;
 const indexUrl = new URL('./index.html', scope).href;
 const assets = new Set([
   './index.html', './style.css', './app.js', './storage.js', './transfer.js', './player.js',
-  './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './vendor/peerjs.min.js',
+  './dialog.js', './library.js', './wake-lock.js', './wake-lock.mp4',
+  './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
+  './vendor/peerjs.min.js', './vendor/peerjs.LICENSE',
 ].map((path) => new URL(path, scope).href));
 
 self.addEventListener('install', (event) => {
@@ -28,6 +30,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   url.search = '';
+  url.hash = '';
   const isAppNavigation = event.request.mode === 'navigate' && (url.href === scope || url.href === indexUrl);
   const assetUrl = isAppNavigation ? indexUrl : url.href;
   if (!assets.has(assetUrl)) return;
