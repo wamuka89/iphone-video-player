@@ -158,21 +158,6 @@
           <div id="folder-station-files"></div>
         </section>
       </section>
-      <section class="section" aria-labelledby="receive-pc-title">
-        <h2 id="receive-pc-title">一時接続で受け取る</h2>
-        <form id="receive-form" class="group">
-          <label for="receive-code">パソコンに表示された6桁の番号</label>
-          <div class="form-actions">
-            <input id="receive-code" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required placeholder="000000">
-            <button id="connect-button" class="action" type="submit">接続</button>
-            <button id="disconnect-button" type="button" hidden>切断</button>
-          </div>
-        </form>
-        <p class="note">受信中は画面が消えないようにしています。</p>
-        <p class="note">それでも画面が消える場合は、設定 → 画面表示と明るさ → 自動ロック を一時的に『なし』にしてください。</p>
-        <p id="receive-status" class="status" role="status" hidden></p>
-        <div id="receive-progress" class="transfer-progress" hidden><progress max="100" value="0" aria-label="受信の進捗"></progress><p></p></div>
-      </section>
       <section class="section" aria-label="ファイルから追加">
         <div class="group"><button id="import-button" class="row" type="button">ファイルから追加</button></div>
         <input id="import-files" type="file" accept="video/*" multiple hidden>
@@ -204,30 +189,12 @@
         <h2 id="storage-title">使用容量</h2>
         <p id="storage-info" class="row group">容量を確認中…</p>
       </section>
-      <section class="section" aria-labelledby="send-url-title">
-        <h2 id="send-url-title">パソコン用の送信画面</h2>
-        <a id="send-url" class="row group" href="./index.html#send"></a>
-      </section>
       <details class="group diagnostics">
         <summary>デバッグログ（直近20行）</summary>
         <pre id="debug-log" tabindex="0" aria-label="デバッグログ"></pre>
       </details>
     </section>
 
-    <section id="send-view" class="sender" aria-labelledby="send-title" hidden>
-      <header class="page-title"><h1 id="send-title">動画を送る</h1></header>
-      <p class="note">同じWi-Fiに接続したiPhoneの「受け取る」→「一時接続で受け取る」で、この番号を入力してください。</p>
-      <p id="send-code" class="code" aria-label="接続番号">------</p>
-      <p id="send-status" class="status" role="status" hidden></p>
-      <button id="new-code" class="action" type="button" hidden>番号を取得し直す</button>
-      <div id="drop-zone" class="drop-zone" aria-disabled="true">
-        <button id="send-button" class="action" type="button" disabled>動画ファイルを選択</button>
-        <input id="send-files" type="file" accept="video/*" multiple hidden>
-        <p class="note">動画をここにドラッグ＆ドロップできます。</p>
-      </div>
-      <div id="send-progress" class="transfer-progress" hidden><progress max="100" value="0" aria-label="送信の進捗"></progress><p></p></div>
-      <ul id="send-skipped" class="group send-results" aria-live="polite" hidden></ul>
-    </section>
   </main>
   <nav id="tabs" class="tabs" aria-label="メイン" hidden>
     <a href="#library"><svg aria-hidden="true"><use href="#icon-library"/></svg>ライブラリ</a>

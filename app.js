@@ -1,11 +1,11 @@
-import { PART_SIZE, beginImport, errorMessage, videoInfo } from './storage.js';
-import { TransferSession } from './transfer.js';
+import { PART_SIZE, beginImport, errorMessage, hasActiveImports, videoInfo } from './storage.js';
 import { Player } from './player.js';
 import { ScreenAwake } from './wake-lock.js';
 import { Library } from './library.js';
 import { ask } from './dialog.js';
 import { setupCutEditor } from './cut-editor.js';
 import { setupStation } from './station-ui.js';
+import { watchForUpdates } from './app-update.js';
 
 const byId = (id) => document.getElementById(id);
 const path = new URL('.', import.meta.url).pathname;
@@ -120,11 +120,6 @@ const skipDuplicates = byId('skip-duplicates');
 skipDuplicates.checked = readSetting('skip-duplicates') === 'true';
 skipDuplicates.addEventListener('change', () => saveSetting('skip-duplicates', skipDuplicates.checked));
 
-const sendUrl = new URL('./index.html#send', import.meta.url);
-const sendLink = byId('send-url');
-sendLink.href = sendUrl;
-sendLink.textContent = sendUrl.href;
-
 async function updateStorage() {
   const element = byId('storage-info');
   try {
@@ -179,9 +174,6 @@ byId('back-from-play').addEventListener('click', (event) => {
   else navigate(event.currentTarget.hash, { replace: true });
 });
 
-let sender;
-let receiver;
-let receiverActive = false;
 let importing = false;
 let skippedCount = 0;
 
@@ -204,7 +196,7 @@ async function allowDuplicate(name, signal) {
 }
 
 const station = setupStation({
-  enabled: () => location.hash !== '#send', status, folders: () => library.folders,
+  status, folders: () => library.folders,
   allowDuplicate, libraryChanged: storageChanged, skipped: recordSkipped, log,
   keepAwake: (active) => keepAwake('station', active),
   folderOptions: {
@@ -214,22 +206,15 @@ const station = setupStation({
   },
 });
 
-function receiveControls() {
-  byId('connect-button').disabled = receiverActive || importing;
-  byId('receive-code').disabled = receiverActive || importing;
-  byId('disconnect-button').hidden = !receiverActive;
-  byId('import-button').disabled = receiverActive || importing;
-}
-
 async function importFiles(files) {
-  if (importing || receiverActive) return;
+  if (importing) return;
   if (!files.length) {
     keepAwake('local', false);
     return;
   }
   importing = true;
   keepAwake('local', true);
-  receiveControls();
+  byId('import-button').disabled = true;
   recordSkipped(null);
   status('import-status', '');
   let count = 0;
@@ -263,94 +248,12 @@ async function importFiles(files) {
   } finally {
     keepAwake('local', false);
     importing = false;
-    receiveControls();
+    byId('import-button').disabled = false;
     progress('import-progress', null);
     status('import-status', `${count}本を保存しました。${failures.length ? ` ${failures.length}本の取り込みに失敗しました。${failures[0]}` : ''}`, !!failures.length);
     storageChanged();
   }
 }
-
-function startSender() {
-  sender?.close();
-  progress('send-progress', null);
-  byId('send-skipped').replaceChildren();
-  byId('send-skipped').hidden = true;
-  const session = new TransferSession({
-    state: ({ code, message, error, ready, retry }) => {
-      if (sender !== session) return;
-      byId('send-code').textContent = code || '------';
-      byId('send-button').disabled = !ready;
-      byId('drop-zone').setAttribute('aria-disabled', String(!ready));
-      byId('new-code').hidden = !retry;
-      status('send-status', message, error);
-    },
-    progress: (value) => { if (sender === session) progress('send-progress', value); },
-    skipped: (name) => {
-      const items = byId('send-skipped');
-      if (!name) {
-        items.replaceChildren();
-        items.hidden = true;
-        return;
-      }
-      const item = document.createElement('li');
-      item.className = 'row';
-      item.textContent = `${name} — スキップ（重複）`;
-      items.append(item);
-      items.hidden = false;
-    },
-    log,
-  });
-  sender = session;
-  session.start();
-}
-
-async function startReceiver(code) {
-  const previous = receiver;
-  progress('receive-progress', null);
-  recordSkipped(null);
-  const session = new TransferSession({
-    code, allowDuplicate, storageChanged, skipped: recordSkipped, log,
-    keepAwake: (active) => { if (receiver === session) keepAwake('temporary', active); },
-    state: ({ message, error, active }) => {
-      if (receiver !== session) return;
-      receiverActive = active;
-      if (!active) keepAwake('temporary', false);
-      receiveControls();
-      status('receive-status', message, error);
-    },
-    progress: (value) => { if (receiver === session) progress('receive-progress', value); },
-  });
-  receiver = session;
-  receiverActive = true;
-  receiveControls();
-  keepAwake('temporary', true);
-  await previous?.close();
-  if (receiver === session) session.start();
-}
-
-async function disconnectReceiver() {
-  const session = receiver;
-  receiver = null;
-  byId('disconnect-button').disabled = true;
-  keepAwake('temporary', false);
-  const saved = await session?.close();
-  receiverActive = false;
-  receiveControls();
-  byId('disconnect-button').disabled = false;
-  const detail = saved === true ? ' 同じファイルを送ると続きから再開できます。' : '';
-  status('receive-status', `接続を終了しました。${detail}`);
-  storageChanged();
-}
-
-function connectReceiver(event) {
-  const code = byId('receive-code').value;
-  if (!/^[0-9]{6}$/.test(code)) return;
-  event.preventDefault();
-  if (!receiverActive && !importing) void startReceiver(code);
-}
-byId('connect-button').addEventListener('click', connectReceiver);
-byId('receive-form').addEventListener('submit', connectReceiver);
-byId('disconnect-button').addEventListener('click', () => void disconnectReceiver());
 
 const importInput = byId('import-files');
 byId('import-button').addEventListener('click', () => {
@@ -366,34 +269,7 @@ importInput.addEventListener('cancel', () => {
   if (!importing) keepAwake('local', false);
 });
 
-const sendInput = byId('send-files');
-byId('send-button').addEventListener('click', () => sendInput.click());
-sendInput.addEventListener('change', () => {
-  const files = [...sendInput.files];
-  sendInput.value = '';
-  void sender?.send(files);
-});
-
-byId('new-code').addEventListener('click', startSender);
-const dropZone = byId('drop-zone');
-for (const eventName of ['dragenter', 'dragover']) {
-  dropZone.addEventListener(eventName, (event) => {
-    event.preventDefault();
-    const ready = dropZone.getAttribute('aria-disabled') === 'false';
-    event.dataTransfer.dropEffect = ready ? 'copy' : 'none';
-    dropZone.dataset.dragging = String(ready);
-  });
-}
-dropZone.addEventListener('dragleave', (event) => {
-  if (!dropZone.contains(event.relatedTarget)) delete dropZone.dataset.dragging;
-});
-dropZone.addEventListener('drop', (event) => {
-  event.preventDefault();
-  delete dropZone.dataset.dragging;
-  void sender?.send([...event.dataTransfer.files]);
-});
-
-const routes = ['library', 'folder', 'play', 'receive', 'settings', 'send'];
+const routes = ['library', 'folder', 'play', 'receive', 'settings'];
 let currentHash;
 function syncRoute() {
   if (currentHash === location.hash) return;
@@ -407,7 +283,7 @@ function syncRoute() {
 
   for (const route of routes) byId(`${route}-view`).hidden = route !== view;
   const tabs = byId('tabs');
-  tabs.hidden = view === 'play' || view === 'send';
+  tabs.hidden = view === 'play';
   document.body.classList.toggle('with-tabs', !tabs.hidden);
   const tab = view === 'folder' ? 'library' : view;
   tabs.querySelectorAll('a').forEach((link) => {
@@ -426,16 +302,6 @@ function syncRoute() {
   }
   cutEditor.sync();
 
-  if (view === 'send') {
-    station.stop();
-    if (receiverActive) void disconnectReceiver();
-    if (!sender) startSender();
-    return;
-  }
-  if (sender) {
-    sender.close();
-    sender = null;
-  }
   if (view === 'settings') void updateStorage();
   station.ensure(view === 'receive');
   void library.refresh();
@@ -445,26 +311,23 @@ window.addEventListener('hashchange', syncRoute);
 window.addEventListener('popstate', syncRoute);
 window.addEventListener('pagehide', (event) => {
   if (event.persisted) return;
-  sender?.close();
-  receiver?.close();
   station.stop();
   awake.setActive(false);
 });
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && location.hash !== '#send') {
-    station.ensure(location.hash === '#receive');
-    storageChanged();
-  }
+  if (!event.persisted) return;
+  station.ensure(location.hash === '#receive');
+  storageChanged();
 });
 log(`visibility: ${document.visibilityState}`);
 syncRoute();
 
-if (location.hash !== '#send' && navigator.storage?.persist) {
+if (navigator.storage?.persist) {
   navigator.storage.persist().then((persisted) => log(`永続ストレージ：${persisted ? '有効' : '未許可'}`))
     .catch((error) => log(`永続ストレージの確認：${errorMessage(error)}`));
 }
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready)
-    .then(() => log('オフライン起動の準備ができました。'))
-    .catch((error) => log(`Service Worker：${errorMessage(error)}`));
-}
+watchForUpdates(() => (
+  (player.url && !player.active.paused && !player.active.ended) || player.visibilityPlayback ||
+  awakeActivities.size > 0 || hasActiveImports() || station.pairing ||
+  !byId('cut-editor').hidden || byId('cut-save').disabled
+), log);

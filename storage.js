@@ -89,6 +89,8 @@ async function committedBytes(parts, video) {
   return Math.min(keys.length * PART_SIZE, video.size);
 }
 
+export function hasActiveImports() { return activeImports.size > 0; }
+
 export async function listLibrary() {
   const db = await openDatabase();
   const transaction = db.transaction(['videos', 'folders', 'parts']);

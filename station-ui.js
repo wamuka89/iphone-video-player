@@ -200,6 +200,7 @@ export function setupStation({ status, folders, folderOptions, ...callbacks }) {
   return {
     ensure: (refresh) => { client.ensure(true); if (refresh) folderStation.refresh(); },
     stop: () => client.stop(),
+    get pairing() { return client.pairing; },
     libraryChanged: folderStation.libraryChanged,
     refreshFolders: () => {
       const selected = folder.value;

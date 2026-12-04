@@ -172,7 +172,7 @@ export class StationClient {
   }
 
   ensure(force = false) {
-    if (!this.enabled() || !this.registration || this.pairing || this.rejected) return;
+    if (!this.registration || this.pairing || this.rejected) return;
     if (force && this.ready && Date.now() - this.lastPacket > 16_000) {
       this.stop(OFFLINE);
       this.open(this.registration.id, false);
@@ -311,7 +311,7 @@ export class StationClient {
       if (this.wire !== wire) return;
       clearTimeout(this.timer);
       this.retryDelay = 2000;
-      this.folderReceiver.attachStation(wire.connection);
+      this.folderReceiver.attach(wire.connection);
       this.ready = true;
       await wire.send({ kind: 'ready' });
       if (this.wire !== wire) return;

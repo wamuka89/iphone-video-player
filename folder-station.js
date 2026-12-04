@@ -1,4 +1,4 @@
-import { TransferSession } from './transfer.js';
+import { FolderReceiver } from './transfer.js';
 
 export function setupFolderStation({ request, status, sizeText, videos, progress, storageChanged, ...callbacks }) {
   const byId = (suffix) => document.getElementById('folder-station-' + suffix);
@@ -14,10 +14,10 @@ export function setupFolderStation({ request, status, sizeText, videos, progress
   let previousFiles;
   let transferError;
 
-  const receiver = new TransferSession({
-    ...callbacks, code: 'station', storageChanged,
+  const receiver = new FolderReceiver({
+    ...callbacks, storageChanged,
     keepAwake: (active) => { if (active || !busy) callbacks.keepAwake(active); },
-    state: ({ message, error }) => {
+    state: (message, error) => {
       if (error) transferError = message;
       report(message, error);
     },
