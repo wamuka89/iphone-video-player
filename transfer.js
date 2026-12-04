@@ -242,7 +242,10 @@ export class TransferSession {
 
   async storeReceived(link, message) {
     if (message.kind === 'file' && !link.file && fileHeader(message)) {
-      if (message.index === 1) this.skipped(null);
+      if (message.index === 1) {
+        this.skipped(null);
+        this.keepAwake(true);
+      }
       const file = { ...message, parts: [], buffered: 0 };
       link.file = file;
       file.writer = await beginImport(file, {
@@ -275,7 +278,6 @@ export class TransferSession {
       }
       file.savedBytes = file.offset = file.writer.offset;
       file.started = performance.now();
-      this.keepAwake(true);
       this.storageChanged();
       this.status('動画を受信中…');
       this.progress(chunkProgress(file, file.offset));

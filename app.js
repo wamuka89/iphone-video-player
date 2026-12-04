@@ -55,6 +55,7 @@ function saveSetting(key, value) {
   catch (error) { log(`設定の保存：${errorMessage(error)}`); }
 }
 
+const playbackToggle = byId('playback-toggle');
 const player = new Player({
   video: byId('video'), audio: byId('audio'), log,
   status: (message, error) => status('player-status', message, error),
@@ -74,14 +75,19 @@ const player = new Player({
     state.hidden = !audioOnly;
     state.textContent = playing ? '音声のみ再生中' : '音声のみモード（一時停止中）';
   },
+  showPlayback: (available, playing) => {
+    playbackToggle.disabled = !available;
+    playbackToggle.textContent = available && playing ? '一時停止' : '再生';
+  },
 });
 const awake = new ScreenAwake(byId('wake-video'), log);
 
 for (const eventName of ['pointerup', 'touchend', 'click']) {
-  document.addEventListener(eventName, (event) => {
+  byId('play-view').addEventListener(eventName, (event) => {
     if (event.isTrusted) player.unlockAudio();
   }, { capture: true, passive: true });
 }
+playbackToggle.addEventListener('click', () => player.togglePlayback());
 byId('audio-only-toggle').addEventListener('click', () => player.toggleAudioOnly());
 byId('speeds').addEventListener('click', (event) => {
   if (event.target instanceof HTMLButtonElement) player.setRate(Number(event.target.dataset.rate));
@@ -126,7 +132,10 @@ function navigate(hash, { replace = false, state = null } = {}) {
 }
 
 const library = new Library({
-  open: (id, folder) => navigate(`#play/${id}`, { state: { folder } }),
+  open: (id, folder) => {
+    player.unlockAudio();
+    navigate(`#play/${id}`, { state: { folder } });
+  },
   navigate, status, log, sizeText,
   refreshed: updatePlaybackNavigation,
   saveSort: (value) => saveSetting('sort', value),
@@ -187,8 +196,13 @@ function receiveControls() {
 }
 
 async function importFiles(files) {
-  if (!files.length || importing || receiverActive) return;
+  if (importing || receiverActive) return;
+  if (!files.length) {
+    awake.setActive(false);
+    return;
+  }
   importing = true;
+  awake.setActive(true);
   receiveControls();
   recordSkipped(null);
   status('import-status', '');
@@ -203,7 +217,6 @@ async function importFiles(files) {
           recordSkipped(file.name);
           continue;
         }
-        awake.setActive(true);
         const update = (bytes) => progress('import-progress', {
           name: file.name, index: index + 1, total: files.length, percent: Math.floor(bytes / file.size * 100),
         });
@@ -267,31 +280,33 @@ function startSender() {
 
 async function startReceiver(code) {
   const previous = receiver;
-  receiverActive = true;
-  receiveControls();
-  await previous?.close();
-  if (receiver !== previous || !receiverActive) return;
   progress('receive-progress', null);
   recordSkipped(null);
   const session = new TransferSession({
     code, allowDuplicate, storageChanged, skipped: recordSkipped, log,
-    keepAwake: (active) => awake.setActive(active),
+    keepAwake: (active) => { if (receiver === session) awake.setActive(active); },
     state: ({ message, error, active }) => {
       if (receiver !== session) return;
       receiverActive = active;
+      if (!active) awake.setActive(false);
       receiveControls();
       status('receive-status', message, error);
     },
     progress: (value) => { if (receiver === session) progress('receive-progress', value); },
   });
   receiver = session;
-  session.start();
+  receiverActive = true;
+  receiveControls();
+  awake.setActive(true);
+  await previous?.close();
+  if (receiver === session) session.start();
 }
 
 async function disconnectReceiver() {
   const session = receiver;
   receiver = null;
   byId('disconnect-button').disabled = true;
+  awake.setActive(false);
   const saved = await session?.close();
   receiverActive = false;
   receiveControls();
@@ -301,24 +316,37 @@ async function disconnectReceiver() {
   storageChanged();
 }
 
-byId('receive-form').addEventListener('submit', (event) => {
-  event.preventDefault();
+function connectReceiver(event) {
   const code = byId('receive-code').value;
-  if (/^[0-9]{6}$/.test(code) && !receiverActive && !importing) void startReceiver(code);
-});
+  if (!/^[0-9]{6}$/.test(code)) return;
+  event.preventDefault();
+  if (!receiverActive && !importing) void startReceiver(code);
+}
+byId('connect-button').addEventListener('click', connectReceiver);
+byId('receive-form').addEventListener('submit', connectReceiver);
 byId('disconnect-button').addEventListener('click', () => void disconnectReceiver());
 
-for (const [action, input, handle] of [
-  ['import-button', 'import-files', importFiles],
-  ['send-button', 'send-files', (files) => sender?.send(files)],
-]) {
-  byId(action).addEventListener('click', () => byId(input).click());
-  byId(input).addEventListener('change', (event) => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    void handle(files);
-  });
-}
+const importInput = byId('import-files');
+byId('import-button').addEventListener('click', () => {
+  awake.setActive(true);
+  importInput.click();
+});
+importInput.addEventListener('change', () => {
+  const files = [...importInput.files];
+  importInput.value = '';
+  void importFiles(files);
+});
+importInput.addEventListener('cancel', () => {
+  if (!importing && !receiverActive) awake.setActive(false);
+});
+
+const sendInput = byId('send-files');
+byId('send-button').addEventListener('click', () => sendInput.click());
+sendInput.addEventListener('change', () => {
+  const files = [...sendInput.files];
+  sendInput.value = '';
+  void sender?.send(files);
+});
 
 byId('new-code').addEventListener('click', startSender);
 const dropZone = byId('drop-zone');

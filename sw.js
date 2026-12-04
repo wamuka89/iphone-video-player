@@ -1,13 +1,38 @@
 const scope = self.registration.scope;
 const cachePrefix = `ivp:${scope}:`;
-const cacheName = `${cachePrefix}v4`;
+const cacheName = `${cachePrefix}v6`;
 const indexUrl = new URL('./index.html', scope).href;
+const mediaTypes = new Map([
+  [new URL('./silent.mp3', scope).href, 'audio/mpeg'],
+  [new URL('./wake-lock.mp4', scope).href, 'video/mp4'],
+]);
 const assets = new Set([
   './index.html', './style.css', './app.js', './storage.js', './transfer.js', './player.js',
-  './dialog.js', './library.js', './wake-lock.js', './wake-lock.mp4',
+  './dialog.js', './library.js', './wake-lock.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './vendor/peerjs.min.js', './vendor/peerjs.LICENSE',
-].map((path) => new URL(path, scope).href));
+].map((path) => new URL(path, scope).href).concat([...mediaTypes.keys()]));
+
+async function mediaRange(response, range, contentType) {
+  // Safari はメディアの読み込みを bytes=0-1 の部分取得から始めることがある。
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
+  if (!match || (!match[1] && !match[2])) return response;
+  const [, first, last] = match;
+  const data = await response.blob();
+  const start = first ? Number(first) : Math.max(0, data.size - Number(last));
+  const end = first && last ? Math.min(Number(last), data.size - 1) : data.size - 1;
+  if (start > end || (!first && Number(last) === 0)) {
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${data.size}` } });
+  }
+  return new Response(data.slice(start, end + 1), {
+    status: 206,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Range': `bytes ${start}-${end}/${data.size}`,
+      'Content-Length': String(end - start + 1),
+    },
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -36,6 +61,10 @@ self.addEventListener('fetch', (event) => {
   if (!assets.has(assetUrl)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
-    return (await cache.match(assetUrl)) ?? fetch(event.request);
+    const cached = await cache.match(assetUrl);
+    if (!cached) return fetch(event.request);
+    const range = event.request.headers.get('Range');
+    const contentType = mediaTypes.get(assetUrl);
+    return contentType && range ? mediaRange(cached, range, contentType) : cached;
   })());
 });

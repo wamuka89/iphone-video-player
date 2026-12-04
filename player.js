@@ -2,10 +2,11 @@ import { errorMessage, loadVideo, savePosition } from './storage.js';
 
 const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
 const METHODS = ['video', 'audio', 'audio-only'];
+const SILENT_AUDIO_URL = new URL('./silent.mp3', import.meta.url).href;
 
 export class Player {
-  constructor({ video, audio, log, status, show, speed, showAudioMode }) {
-    Object.assign(this, { video, audio, log, status, show, speed, showAudioMode });
+  constructor({ video, audio, log, status, show, speed, showAudioMode, showPlayback }) {
+    Object.assign(this, { video, audio, log, status, show, speed, showAudioMode, showPlayback });
     this.active = video;
     this.rate = 1;
     this.method = 'video';
@@ -21,14 +22,15 @@ export class Player {
         if (this.pendingSeek.has(media)) this.seek(media, this.pendingSeek.get(media));
         if (media === this.active) this.updatePosition();
       });
-      media.addEventListener('play', () => {
+      media.addEventListener('play', (event) => {
         if (!this.url) return;
         this.log(`${label} play`);
         if (this.active !== media || media.paused) return;
+        if (media === video && event.isTrusted && navigator.userActivation?.isActive !== false) this.unlockAudio();
         this.wantsPlayback = true;
         this.status('');
         if (this.session) this.session.playbackState = 'playing';
-        this.updateAudioMode();
+        this.updatePlaybackControls();
         this.updatePosition();
       });
       media.addEventListener('pause', () => {
@@ -37,7 +39,7 @@ export class Player {
         if (this.active !== media || !media.paused) return;
         if (!document.hidden) this.wantsPlayback = false;
         if (this.session) this.session.playbackState = 'paused';
-        this.updateAudioMode();
+        this.updatePlaybackControls();
         this.persist();
         this.updatePosition();
       });
@@ -46,7 +48,7 @@ export class Player {
         this.wantsPlayback = false;
         this.log(`${label} ended`);
         if (this.session) this.session.playbackState = 'paused';
-        this.updateAudioMode();
+        this.updatePlaybackControls();
         this.persist();
         this.updatePosition();
       });
@@ -101,7 +103,7 @@ export class Player {
       this.prepareAudio();
       this.setMediaSession(video.name);
       this.status('');
-      this.updateAudioMode();
+      this.updatePlaybackControls();
       this.syncVisibility();
     } catch (error) {
       if (this.request !== request) return;
@@ -126,12 +128,11 @@ export class Player {
       this.setMediaSession('');
     }
     this.active = this.video;
-    this.updateAudioMode();
+    this.updatePlaybackControls();
     this.show('');
   }
 
   unload(media) {
-    if (media === this.audio) this.audioUnlock = null;
     this.pendingSeek.delete(media);
     media.pause();
     media.removeAttribute('src');
@@ -158,12 +159,11 @@ export class Player {
     if (method === 'audio') this.syncVisibility();
     else if (changed) this.switchMedia(this.video);
     if (method === 'video' && this.audio.hasAttribute('src')) this.unload(this.audio);
-    this.updateAudioMode();
+    this.updatePlaybackControls();
   }
 
   prepareAudio() {
     if (this.url && this.method !== 'video' && this.audio.src !== this.url) {
-      this.audioUnlock = null;
       this.audio.src = this.url;
       this.audio.playbackRate = this.rate;
     }
@@ -171,7 +171,7 @@ export class Player {
 
   unlockAudio() {
     const { audio } = this;
-    if (this.method !== 'audio' || !this.url || this.audioUnlock || document.hidden || this.active === audio) return;
+    if (this.method !== 'audio' || this.audioUnlock || document.hidden || this.active === audio) return;
 
     const attempt = {};
     this.audioUnlock = attempt;
@@ -185,8 +185,10 @@ export class Player {
       }
     };
 
-    audio.muted = true;
+    const wasMuted = audio.muted;
     try {
+      if (audio.src !== SILENT_AUDIO_URL) audio.src = SILENT_AUDIO_URL;
+      audio.muted = true;
       const playback = audio.play();
       const accepted = !audio.paused;
       audio.pause();
@@ -195,7 +197,18 @@ export class Player {
     } catch (error) {
       finish(error);
     } finally {
-      audio.muted = false;
+      audio.muted = wasMuted;
+      this.prepareAudio();
+    }
+  }
+
+  togglePlayback() {
+    if (!this.url) return;
+    const media = this.active;
+    if (media.paused || media.ended) this.play(media);
+    else {
+      this.wantsPlayback = false;
+      media.pause();
     }
   }
 
@@ -204,10 +217,12 @@ export class Player {
     this.switchMedia(this.active === this.audio ? this.video : this.audio, true);
   }
 
-  updateAudioMode() {
+  updatePlaybackControls() {
     const available = !!this.url && this.method === 'audio-only';
     const audioOnly = available && this.active === this.audio;
-    this.showAudioMode(available, audioOnly, audioOnly && !this.audio.paused && !this.audio.ended);
+    const playing = !this.active.paused && !this.active.ended;
+    this.showAudioMode(available, audioOnly, audioOnly && playing);
+    this.showPlayback(!!this.url, playing);
   }
 
   seek(media, position) {
@@ -235,7 +250,7 @@ export class Player {
     this.seek(target, at);
     this.log(`${from.tagName.toLowerCase()} → ${target.tagName.toLowerCase()} ${at.toFixed(1)}秒 / ${this.rate}倍`);
     this.status('');
-    this.updateAudioMode();
+    this.updatePlaybackControls();
     if (playing) this.play(target);
     else if (this.session) this.session.playbackState = 'paused';
     this.updatePosition();
@@ -243,13 +258,18 @@ export class Player {
 
   play(media) {
     const url = this.url;
+    const background = this.method === 'audio' && media === this.audio && document.hidden;
+    const unlock = this.audioUnlock;
     media.play().catch((error) => {
+      if (background) {
+        if (error.name === 'NotAllowedError' && this.audioUnlock === unlock) this.audioUnlock = null;
+        this.log(`方式2 バックグラウンド audio play エラー：${error.name} ${error.message}`);
+      }
       if (this.url !== url || this.active !== media || error.name === 'AbortError') return;
-      if (this.method === 'audio' && media === this.audio && error.name === 'NotAllowedError') this.audioUnlock = null;
-      this.log(`${media.tagName.toLowerCase()} play エラー：${error.name} ${error.message}`);
+      if (!background) this.log(`${media.tagName.toLowerCase()} play エラー：${error.name} ${error.message}`);
       this.status(document.hidden ? 'バックグラウンドでの再生を開始できませんでした。' : '再生ボタンを押して再開してください。', true);
       if (this.session) this.session.playbackState = 'paused';
-      this.updateAudioMode();
+      this.updatePlaybackControls();
     });
   }
 

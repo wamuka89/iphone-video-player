@@ -60,6 +60,7 @@
       <video id="video" playsinline controls preload="metadata"></video>
       <p id="audio-only-status" class="status" role="status" hidden></p>
       <audio id="audio" controls preload="metadata" aria-label="音声プレイヤー" hidden></audio>
+      <button id="playback-toggle" class="action" type="button" disabled>再生</button>
       <button id="audio-only-toggle" class="action" type="button" hidden>音声だけで聴く</button>
       <p id="player-status" class="status" role="status" hidden></p>
       <fieldset class="speed-settings">
@@ -90,7 +91,8 @@
             <button id="disconnect-button" type="button" hidden>切断</button>
           </div>
         </form>
-        <p class="note">送信中はiPhoneの画面を開いたままにしてください。</p>
+        <p class="note">受信中は画面が消えないようにしています。</p>
+        <p class="note">それでも画面が消える場合は、設定 → 画面表示と明るさ → 自動ロック を一時的に『なし』にしてください。</p>
         <p id="receive-status" class="status" role="status" hidden></p>
         <div id="receive-progress" class="transfer-progress" hidden><progress max="100" value="0" aria-label="受信の進捗"></progress><p></p></div>
       </section>
@@ -163,6 +165,6 @@
       <div id="dialog-actions"></div>
     </form>
   </dialog>
-  <video id="wake-video" class="wake-video" aria-hidden="true" tabindex="-1" playsinline muted loop preload="none"></video>
+  <video id="wake-video" class="wake-video" src="./wake-lock.mp4" aria-hidden="true" tabindex="-1" playsinline loop preload="metadata"></video>
 </body>
 </html>
