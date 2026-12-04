@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101823">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>動画プレイヤー</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./vendor/peerjs.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><img src="./icons/icon-192.png" width="40" height="40" alt=""><h1>動画プレイヤー</h1></div>
+      <a class="button compact" id="mode-link" href="#send">送信モード</a>
+    </header>
+
+    <div id="library-view">
+      <section class="panel playback" id="playback" aria-labelledby="playback-title" hidden>
+        <div class="section-heading"><h2 id="playback-title"></h2><button id="close-player" type="button" class="compact">閉じる</button></div>
+        <video id="video" playsinline controls preload="metadata"></video>
+        <p id="audio-only-status" class="status" role="status" hidden></p>
+        <audio id="audio" controls preload="metadata" aria-label="音声プレイヤー" hidden></audio>
+        <button id="audio-only-toggle" type="button" hidden>🎧 音声だけで聴く</button>
+        <p id="player-status" class="status" role="status" hidden></p>
+        <fieldset class="speed-settings">
+          <legend>再生速度</legend>
+          <div id="speeds" class="speeds">
+            <button type="button" data-rate="1" aria-pressed="true">1.0</button>
+            <button type="button" data-rate="1.25" aria-pressed="false">1.25</button>
+            <button type="button" data-rate="1.5" aria-pressed="false">1.5</button>
+            <button type="button" data-rate="1.75" aria-pressed="false">1.75</button>
+            <button type="button" data-rate="2" aria-pressed="false">2.0</button>
+          </div>
+        </fieldset>
+      </section>
+
+      <section class="panel" aria-labelledby="import-title">
+        <h2 id="import-title">動画を追加</h2>
+        <div class="actions">
+          <button class="primary" id="receive-button" type="button" aria-expanded="false" aria-controls="receive-panel">パソコンから受け取る</button>
+          <button id="import-button" type="button">ファイルから追加</button>
+          <input id="import-files" type="file" accept="video/*" multiple hidden>
+        </div>
+        <div class="receive-panel" id="receive-panel" hidden>
+          <form id="receive-form">
+            <label for="receive-code">パソコンに表示された6桁の番号</label>
+            <div class="actions">
+              <input id="receive-code" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required placeholder="000000">
+              <button class="primary" id="connect-button" type="submit">接続</button>
+              <button id="disconnect-button" type="button" hidden>切断</button>
+            </div>
+          </form>
+          <p class="notice">送信中はiPhoneの画面を開いたままにしてください。</p>
+          <p id="receive-status" class="status" role="status" hidden></p>
+          <div id="receive-progress" class="transfer-progress" hidden><progress max="100" value="0" aria-label="受信の進捗"></progress><p></p></div>
+        </div>
+        <p id="import-status" class="status" role="status" hidden></p>
+      </section>
+
+      <section class="panel" aria-labelledby="library-title">
+        <div class="section-heading library-heading"><h2 id="library-title">保存済みの動画</h2><p id="storage-info" class="muted">容量を確認中…</p></div>
+        <p id="library-status" class="status" role="status"></p>
+        <ul id="videos" class="video-list"></ul>
+      </section>
+
+      <section class="panel settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">設定</h2>
+        <label for="background-mode">バックグラウンド方式</label>
+        <div class="select-wrap">
+          <select id="background-mode">
+            <option value="video">方式1：videoのまま</option>
+            <option value="audio">方式2：audioへ切り替え</option>
+            <option value="audio-only">方式3：音声のみモード</option>
+          </select>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel sender" id="send-view" aria-labelledby="send-title" hidden>
+      <h2 id="send-title">送信モード</h2>
+      <p class="muted">同じWi-Fiに接続したiPhoneで、次の番号を入力してください。</p>
+      <p id="send-code" class="code" aria-label="接続番号">------</p>
+      <p id="send-status" class="status" role="status"></p>
+      <button id="new-code" type="button" hidden>コードを取得し直す</button>
+      <div id="drop-zone" class="drop-zone" aria-disabled="true">
+        <p>ここに動画ファイルをドラッグ＆ドロップ</p>
+        <button id="send-button" class="primary" type="button" disabled>動画ファイルを選択</button>
+        <input id="send-files" type="file" accept="video/*" multiple hidden>
+      </div>
+      <p class="notice">送信中はiPhoneの画面を開いたままにしてください。</p>
+      <div id="send-progress" class="transfer-progress" hidden><progress max="100" value="0" aria-label="送信の進捗"></progress><p></p></div>
+    </section>
+
+    <details class="panel diagnostics" open>
+      <summary>デバッグログ（直近20行）</summary>
+      <pre id="debug-log" tabindex="0" aria-label="デバッグログ"></pre>
+    </details>
+  </main>
+</body>
+</html>
