@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const cachePrefix = `ivp:${scope}:`;
-const cacheName = `${cachePrefix}v11`;
+const cacheName = `${cachePrefix}v12`;
 const indexUrl = new URL('./index.html', scope).href;
 const mediaTypes = new Map([
   [new URL('./silent.mp3', scope).href, 'audio/mpeg'],

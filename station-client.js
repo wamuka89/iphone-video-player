@@ -2,6 +2,7 @@ import { Wire, createPeer, connect, peerError, PART_SIZE, CHUNK_SIZE, CONNECTION
 import { beginImport, errorMessage } from './storage.js';
 
 const OFFLINE = 'パソコンが見つかりません（ステーションが起動しているか確認）';
+const REPLACED = 'この端末は別の画面で接続中です';
 const scope = new URL('.', import.meta.url).pathname;
 const STATION_KEY = 'ivp:iphone-station:' + scope;
 const MIGRATION_KEY = 'ivp:station-registration-required:' + scope;
@@ -160,25 +161,34 @@ export class StationClient {
     this.receiver = new Receiver(this);
     this.folderReceiver = folderReceiver;
     this.retryDelay = 2000;
+    this.replaced = false;
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.ensure(true); });
     window.addEventListener('online', () => this.ensure(true));
     window.addEventListener('offline', () => this.stop(OFFLINE));
   }
 
   publish(message = this.message) {
-    this.message = message;
+    this.message = this.replaced ? REPLACED : message;
     this.state({ registered: !!this.registration, connected: this.ready, pairing: this.pairing, needsRegistration: this.needsRegistration,
-      message: message || '' });
+      replaced: this.replaced, message: this.message || '' });
   }
 
   ensure(force = false) {
-    if (!this.registration || this.pairing || this.rejected) return;
+    if (!this.registration || this.pairing || this.rejected || this.replaced || document.hidden || !navigator.onLine) return;
     if (force && this.ready && Date.now() - this.lastPacket > 16_000) {
       this.stop(OFFLINE);
       this.open(this.registration.id, false);
-    } else if (!this.peer && (!this.retryTimer || force) && navigator.onLine) {
+    } else if (!this.peer && (!this.retryTimer || force)) {
       this.open(this.registration.id, false);
     }
+  }
+
+  reconnectHere() {
+    if (!this.replaced) return;
+    this.replaced = false;
+    this.retryDelay = 2000;
+    if (navigator.onLine) this.ensure(true);
+    else this.publish(OFFLINE);
   }
 
   pair(code, name) {
@@ -191,6 +201,7 @@ export class StationClient {
   forget() {
     this.registration = null;
     this.rejected = false;
+    this.replaced = false;
     localStorage.removeItem(STATION_KEY);
     this.stop();
     this.queue([]);
@@ -262,7 +273,7 @@ export class StationClient {
     this.cleanup = Promise.all([this.receiver.close(), this.folderReceiver.close()]);
     this.publish(message);
     if (error) this.log(error.message);
-    if (retry && this.registration && navigator.onLine) {
+    if (retry && this.registration && !this.replaced && !document.hidden && navigator.onLine) {
       this.retryTimer = setTimeout(() => { this.retryTimer = null; this.ensure(); }, this.retryDelay);
       this.retryDelay = Math.min(this.retryDelay * 2, 16_000);
     }
@@ -309,6 +320,7 @@ export class StationClient {
     if (!this.pairing && !this.ready && message.kind === 'authorized') {
       await this.cleanup;
       if (this.wire !== wire) return;
+      if (document.hidden) { this.stop(OFFLINE); return; }
       clearTimeout(this.timer);
       this.retryDelay = 2000;
       this.folderReceiver.attach(wire.connection);
@@ -324,6 +336,11 @@ export class StationClient {
       return;
     }
     if (!this.ready) throw new Error('認証が完了していません。');
+    if (message.kind === 'replaced') {
+      this.replaced = true;
+      this.stop(REPLACED);
+      return;
+    }
     if (message.kind === 'status') { this.queue(Array.isArray(message.jobs) ? message.jobs : []); return; }
     if (message.kind === 'pong') return;
     if (message.kind === 'revoked') {

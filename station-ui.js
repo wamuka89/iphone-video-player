@@ -116,10 +116,11 @@ export function setupStation({ status, folders, folderOptions, ...callbacks }) {
 
   const client = new StationClient({
     ...callbacks,
-    state: ({ registered, connected: ready, pairing, needsRegistration, message }) => {
+    state: ({ registered, connected: ready, pairing, needsRegistration, replaced, message }) => {
       connected = ready;
       const connection = byId('station-connection');
       connection.textContent = message || (registered ? 'パソコンに接続中…' : 'iPhoneステーションで「新しいiPhoneを登録」を押してください。');
+      byId('station-reconnect').hidden = !replaced;
       byId('station-migration').hidden = !needsRegistration;
       byId('station-pair').hidden = registered;
       byId('station-code').disabled = pairing;
@@ -139,6 +140,7 @@ export function setupStation({ status, folders, folderOptions, ...callbacks }) {
     },
   }, folderStation.receiver);
   client.publish();
+  byId('station-reconnect').onclick = () => client.reconnectHere();
 
   async function enqueue(selected) {
     if (busy || !connected) return;
